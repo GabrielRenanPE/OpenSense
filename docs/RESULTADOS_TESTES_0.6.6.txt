@@ -1,0 +1,234 @@
+OpenSense 0.6.6 beta — resultados executados em 2026-11-02
+Sem manutenção no notebook; operações de sistema sensíveis simuladas.
+
+Compilação Release final
+$ /tmp/opensense-066-qt/usr/bin/cmake --build /tmp/opensense-build-066 --parallel 2
+[ 20%] Built target opensense-helper
+[ 40%] Built target opensense
+[ 70%] Built target core-tests
+[ 80%] Built target opensense-fan-helper
+[100%] Built target ui-tests
+Exit: 0
+
+CTest
+$ /tmp/opensense-066-qt/usr/bin/ctest --test-dir /tmp/opensense-build-066 --output-on-failure
+Internal ctest changing into directory: /tmp/opensense-build-066
+Test project /tmp/opensense-build-066
+    Start 1: core
+1/4 Test #1: core .............................   Passed    0.03 sec
+    Start 2: cooling-scope
+2/4 Test #2: cooling-scope ....................   Passed    0.03 sec
+    Start 3: ui
+3/4 Test #3: ui ...............................   Passed    3.47 sec
+    Start 4: maintenance
+4/4 Test #4: maintenance ......................   Passed    0.48 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =   4.02 sec
+Exit: 0
+
+Contagem do núcleo
+$ /tmp/opensense-build-066/core-tests
+All 121 core checks passed
+Exit: 0
+
+Manutenção simulada
+$ python3 tests/maintenance_test.py
+test_app_upgrade_and_midway_failure_rollback (__main__.Tests.test_app_upgrade_and_midway_failure_rollback) ... ok
+test_boot_configuration_change_invalidates_plan (__main__.Tests.test_boot_configuration_change_invalidates_plan) ... ok
+test_boot_module_parameters_require_review (__main__.Tests.test_boot_module_parameters_require_review) ... ok
+test_boot_mount_change_invalidates_plan (__main__.Tests.test_boot_mount_change_invalidates_plan) ... ok
+test_build_failure_preserves_previous_registration (__main__.Tests.test_build_failure_preserves_previous_registration) ... ok
+test_build_failure_reverts_only_new_registration (__main__.Tests.test_build_failure_reverts_only_new_registration) ... ok
+test_clean_app_install_and_reinstall (__main__.Tests.test_clean_app_install_and_reinstall) ... ok
+test_conflicting_module_and_lockdown (__main__.Tests.test_conflicting_module_and_lockdown) ... ok
+test_custom_dkms_callback_requires_review (__main__.Tests.test_custom_dkms_callback_requires_review) ... ok
+test_depmod_failure_reverts_new_installation (__main__.Tests.test_depmod_failure_reverts_new_installation) ... ok
+test_embedded_module_requires_explicit_sync (__main__.Tests.test_embedded_module_requires_explicit_sync) ... ok
+test_false_generation_failure_leaves_partial_journal (__main__.Tests.test_false_generation_failure_leaves_partial_journal) ... ok
+test_generation_and_content_verified (__main__.Tests.test_generation_and_content_verified) ... ok
+test_generic_mkinitcpio_and_competing_dracut (__main__.Tests.test_generic_mkinitcpio_and_competing_dracut) ... ok
+test_gpu_both_modes_preserved (__main__.Tests.test_gpu_both_modes_preserved) ... ok
+test_gpu_generation_failure_restores_configs_but_reports_unconfirmed_boot (__main__.Tests.test_gpu_generation_failure_restores_configs_but_reports_unconfirmed_boot) ... ok
+test_gpu_service_false_success_refused (__main__.Tests.test_gpu_service_false_success_refused) ... ok
+test_gpu_stale_plan_refuses_before_writes (__main__.Tests.test_gpu_stale_plan_refuses_before_writes) ... ok
+test_gpu_validated_switch_and_journal (__main__.Tests.test_gpu_validated_switch_and_journal) ... ok
+test_image_without_init_rejected (__main__.Tests.test_image_without_init_rejected) ... ok
+test_incompatible_hardware_and_kernel (__main__.Tests.test_incompatible_hardware_and_kernel) ... ok
+test_install_clean_no_boot_if_module_not_embedded (__main__.Tests.test_install_clean_no_boot_if_module_not_embedded) ... ok
+test_installer_dry_run_really_performs_no_build (__main__.Tests.test_installer_dry_run_really_performs_no_build) ... ok
+test_limine_external_hook_blocks_sync_without_disabling_it (__main__.Tests.test_limine_external_hook_blocks_sync_without_disabling_it) ... ok
+test_missing_dependency_before_mutation (__main__.Tests.test_missing_dependency_before_mutation) ... ok
+test_missing_graphics_adapter_refused_before_writes (__main__.Tests.test_missing_graphics_adapter_refused_before_writes) ... ok
+test_mkinitcpio_post_hook_blocks_gpu_without_writing (__main__.Tests.test_mkinitcpio_post_hook_blocks_gpu_without_writing) ... ok
+test_old_application_manifest_migration (__main__.Tests.test_old_application_manifest_migration) ... ok
+test_pacman_lock_not_removed (__main__.Tests.test_pacman_lock_not_removed) ... ok
+test_partial_driver_removal_reports_recovery_required (__main__.Tests.test_partial_driver_removal_reports_recovery_required) ... ok
+test_preexisting_global_settings_unchanged_on_install (__main__.Tests.test_preexisting_global_settings_unchanged_on_install) ... ok
+test_readonly_boot_refused (__main__.Tests.test_readonly_boot_refused) ... ok
+test_reinstall_is_noop (__main__.Tests.test_reinstall_is_noop) ... ok
+test_remove_absent_driver_is_noop (__main__.Tests.test_remove_absent_driver_is_noop) ... ok
+test_remove_managed_config_requests_all_affected_images (__main__.Tests.test_remove_managed_config_requests_all_affected_images) ... ok
+test_stage_missing_file_and_symlink (__main__.Tests.test_stage_missing_file_and_symlink) ... ok
+test_stale_plan_rejected (__main__.Tests.test_stale_plan_rejected) ... ok
+test_symlink_source_rejected (__main__.Tests.test_symlink_source_rejected) ... ok
+test_unidentified_generator_blocks_maintenance (__main__.Tests.test_unidentified_generator_blocks_maintenance) ... ok
+test_uninstall_preserves_modified_file (__main__.Tests.test_uninstall_preserves_modified_file) ... ok
+test_uninstall_refuses_manual (__main__.Tests.test_uninstall_refuses_manual) ... ok
+test_unknown_envy_source_no_mutation (__main__.Tests.test_unknown_envy_source_no_mutation) ... ok
+test_wrong_limine_hash_rejected (__main__.Tests.test_wrong_limine_hash_rejected) ... ok
+test_zero_status_without_published_image_rejected (__main__.Tests.test_zero_status_without_published_image_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 44 tests in 0.455s
+
+OK
+Exit: 0
+
+Contrato EnvyControl real em fixtures
+$ python3 tests/envy_contract.py /tmp/opensense-envy-source-verified.py
+EnvyControl 3.5.2 audited source: 3 isolated scenarios passed (both modes + failed publication).
+Exit: 0
+
+Validações adicionais realizadas: XML Polkit; bash -n em seis scripts; DESTDIR em /tmp; readelf PIE/RELRO/BIND_NOW/canário nos três binários; igualdade byte a byte dos sete arquivos do driver 0.1.0 com o pacote fornecido.
+Teste físico da beta, boot e execução no GitHub Actions: pendentes.
+
+
+REVISÃO 2 — 2026-11-02
+Correção das fixtures de proprietário, preservando a regra uid=0 da instalação real.
+
+Simulação de proprietário UID 1000 nos arquivos temporários, e ator UID 1000:
+test_app_upgrade_and_midway_failure_rollback (r2tests.Tests.test_app_upgrade_and_midway_failure_rollback) ... ok
+test_boot_configuration_change_invalidates_plan (r2tests.Tests.test_boot_configuration_change_invalidates_plan) ... ok
+test_boot_module_parameters_require_review (r2tests.Tests.test_boot_module_parameters_require_review) ... ok
+test_boot_mount_change_invalidates_plan (r2tests.Tests.test_boot_mount_change_invalidates_plan) ... ok
+test_build_failure_preserves_previous_registration (r2tests.Tests.test_build_failure_preserves_previous_registration) ... ok
+test_build_failure_reverts_only_new_registration (r2tests.Tests.test_build_failure_reverts_only_new_registration) ... ok
+test_clean_app_install_and_reinstall (r2tests.Tests.test_clean_app_install_and_reinstall) ... ok
+test_conflicting_module_and_lockdown (r2tests.Tests.test_conflicting_module_and_lockdown) ... ok
+test_custom_dkms_callback_requires_review (r2tests.Tests.test_custom_dkms_callback_requires_review) ... ok
+test_depmod_failure_reverts_new_installation (r2tests.Tests.test_depmod_failure_reverts_new_installation) ... ok
+test_embedded_module_requires_explicit_sync (r2tests.Tests.test_embedded_module_requires_explicit_sync) ... ok
+test_false_generation_failure_leaves_partial_journal (r2tests.Tests.test_false_generation_failure_leaves_partial_journal) ... ok
+test_generation_and_content_verified (r2tests.Tests.test_generation_and_content_verified) ... ok
+test_generic_mkinitcpio_and_competing_dracut (r2tests.Tests.test_generic_mkinitcpio_and_competing_dracut) ... ok
+test_gpu_both_modes_preserved (r2tests.Tests.test_gpu_both_modes_preserved) ... ok
+test_gpu_generation_failure_restores_configs_but_reports_unconfirmed_boot (r2tests.Tests.test_gpu_generation_failure_restores_configs_but_reports_unconfirmed_boot) ... ok
+test_gpu_service_false_success_refused (r2tests.Tests.test_gpu_service_false_success_refused) ... ok
+test_gpu_stale_plan_refuses_before_writes (r2tests.Tests.test_gpu_stale_plan_refuses_before_writes) ... ok
+test_gpu_validated_switch_and_journal (r2tests.Tests.test_gpu_validated_switch_and_journal) ... ok
+test_image_without_init_rejected (r2tests.Tests.test_image_without_init_rejected) ... ok
+test_incompatible_hardware_and_kernel (r2tests.Tests.test_incompatible_hardware_and_kernel) ... ok
+test_install_clean_no_boot_if_module_not_embedded (r2tests.Tests.test_install_clean_no_boot_if_module_not_embedded) ... ok
+test_installer_dry_run_really_performs_no_build (r2tests.Tests.test_installer_dry_run_really_performs_no_build) ... ok
+test_limine_external_hook_blocks_sync_without_disabling_it (r2tests.Tests.test_limine_external_hook_blocks_sync_without_disabling_it) ... ok
+test_missing_dependency_before_mutation (r2tests.Tests.test_missing_dependency_before_mutation) ... ok
+test_missing_graphics_adapter_refused_before_writes (r2tests.Tests.test_missing_graphics_adapter_refused_before_writes) ... ok
+test_mkinitcpio_post_hook_blocks_gpu_without_writing (r2tests.Tests.test_mkinitcpio_post_hook_blocks_gpu_without_writing) ... ok
+test_native_plan_rejects_nonroot_installed_owner (r2tests.Tests.test_native_plan_rejects_nonroot_installed_owner) ... ok
+test_old_application_manifest_migration (r2tests.Tests.test_old_application_manifest_migration) ... ok
+test_pacman_lock_not_removed (r2tests.Tests.test_pacman_lock_not_removed) ... ok
+test_partial_driver_removal_reports_recovery_required (r2tests.Tests.test_partial_driver_removal_reports_recovery_required) ... ok
+test_preexisting_global_settings_unchanged_on_install (r2tests.Tests.test_preexisting_global_settings_unchanged_on_install) ... ok
+test_readonly_boot_refused (r2tests.Tests.test_readonly_boot_refused) ... ok
+test_reinstall_is_noop (r2tests.Tests.test_reinstall_is_noop) ... ok
+test_remove_absent_driver_is_noop (r2tests.Tests.test_remove_absent_driver_is_noop) ... ok
+test_remove_managed_config_requests_all_affected_images (r2tests.Tests.test_remove_managed_config_requests_all_affected_images) ... ok
+test_stage_missing_file_and_symlink (r2tests.Tests.test_stage_missing_file_and_symlink) ... ok
+test_stale_plan_rejected (r2tests.Tests.test_stale_plan_rejected) ... ok
+test_symlink_source_rejected (r2tests.Tests.test_symlink_source_rejected) ... ok
+test_unidentified_generator_blocks_maintenance (r2tests.Tests.test_unidentified_generator_blocks_maintenance) ... ok
+test_uninstall_preserves_modified_file (r2tests.Tests.test_uninstall_preserves_modified_file) ... ok
+test_uninstall_refuses_manual (r2tests.Tests.test_uninstall_refuses_manual) ... ok
+test_unknown_envy_source_no_mutation (r2tests.Tests.test_unknown_envy_source_no_mutation) ... ok
+test_virtual_root_owner_for_unprivileged_test_actor (r2tests.Tests.test_virtual_root_owner_for_unprivileged_test_actor) ... ok
+test_wrong_installed_mode_still_requires_repair (r2tests.Tests.test_wrong_installed_mode_still_requires_repair) ... ok
+test_wrong_limine_hash_rejected (r2tests.Tests.test_wrong_limine_hash_rejected) ... ok
+test_zero_status_without_published_image_rejected (r2tests.Tests.test_zero_status_without_published_image_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 47 tests in 0.496s
+
+OK
+
+Regressão CTest
+$ /tmp/opensense-066-qt/usr/bin/ctest --test-dir /tmp/opensense-build-066 --output-on-failure
+Internal ctest changing into directory: /tmp/opensense-build-066
+Test project /tmp/opensense-build-066
+    Start 1: core
+1/4 Test #1: core .............................   Passed    0.03 sec
+    Start 2: cooling-scope
+2/4 Test #2: cooling-scope ....................   Passed    0.03 sec
+    Start 3: ui
+3/4 Test #3: ui ...............................   Passed    3.49 sec
+    Start 4: maintenance
+4/4 Test #4: maintenance ......................   Passed    0.62 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =   4.18 sec
+Exit: 0
+
+Manutenção no ambiente nativo
+$ python3 tests/maintenance_test.py
+test_app_upgrade_and_midway_failure_rollback (__main__.Tests.test_app_upgrade_and_midway_failure_rollback) ... ok
+test_boot_configuration_change_invalidates_plan (__main__.Tests.test_boot_configuration_change_invalidates_plan) ... ok
+test_boot_module_parameters_require_review (__main__.Tests.test_boot_module_parameters_require_review) ... ok
+test_boot_mount_change_invalidates_plan (__main__.Tests.test_boot_mount_change_invalidates_plan) ... ok
+test_build_failure_preserves_previous_registration (__main__.Tests.test_build_failure_preserves_previous_registration) ... ok
+test_build_failure_reverts_only_new_registration (__main__.Tests.test_build_failure_reverts_only_new_registration) ... ok
+test_clean_app_install_and_reinstall (__main__.Tests.test_clean_app_install_and_reinstall) ... ok
+test_conflicting_module_and_lockdown (__main__.Tests.test_conflicting_module_and_lockdown) ... ok
+test_custom_dkms_callback_requires_review (__main__.Tests.test_custom_dkms_callback_requires_review) ... ok
+test_depmod_failure_reverts_new_installation (__main__.Tests.test_depmod_failure_reverts_new_installation) ... ok
+test_embedded_module_requires_explicit_sync (__main__.Tests.test_embedded_module_requires_explicit_sync) ... ok
+test_false_generation_failure_leaves_partial_journal (__main__.Tests.test_false_generation_failure_leaves_partial_journal) ... ok
+test_generation_and_content_verified (__main__.Tests.test_generation_and_content_verified) ... ok
+test_generic_mkinitcpio_and_competing_dracut (__main__.Tests.test_generic_mkinitcpio_and_competing_dracut) ... ok
+test_gpu_both_modes_preserved (__main__.Tests.test_gpu_both_modes_preserved) ... ok
+test_gpu_generation_failure_restores_configs_but_reports_unconfirmed_boot (__main__.Tests.test_gpu_generation_failure_restores_configs_but_reports_unconfirmed_boot) ... ok
+test_gpu_service_false_success_refused (__main__.Tests.test_gpu_service_false_success_refused) ... ok
+test_gpu_stale_plan_refuses_before_writes (__main__.Tests.test_gpu_stale_plan_refuses_before_writes) ... ok
+test_gpu_validated_switch_and_journal (__main__.Tests.test_gpu_validated_switch_and_journal) ... ok
+test_image_without_init_rejected (__main__.Tests.test_image_without_init_rejected) ... ok
+test_incompatible_hardware_and_kernel (__main__.Tests.test_incompatible_hardware_and_kernel) ... ok
+test_install_clean_no_boot_if_module_not_embedded (__main__.Tests.test_install_clean_no_boot_if_module_not_embedded) ... ok
+test_installer_dry_run_really_performs_no_build (__main__.Tests.test_installer_dry_run_really_performs_no_build) ... ok
+test_limine_external_hook_blocks_sync_without_disabling_it (__main__.Tests.test_limine_external_hook_blocks_sync_without_disabling_it) ... ok
+test_missing_dependency_before_mutation (__main__.Tests.test_missing_dependency_before_mutation) ... ok
+test_missing_graphics_adapter_refused_before_writes (__main__.Tests.test_missing_graphics_adapter_refused_before_writes) ... ok
+test_mkinitcpio_post_hook_blocks_gpu_without_writing (__main__.Tests.test_mkinitcpio_post_hook_blocks_gpu_without_writing) ... ok
+test_native_plan_rejects_nonroot_installed_owner (__main__.Tests.test_native_plan_rejects_nonroot_installed_owner) ... ok
+test_old_application_manifest_migration (__main__.Tests.test_old_application_manifest_migration) ... ok
+test_pacman_lock_not_removed (__main__.Tests.test_pacman_lock_not_removed) ... ok
+test_partial_driver_removal_reports_recovery_required (__main__.Tests.test_partial_driver_removal_reports_recovery_required) ... ok
+test_preexisting_global_settings_unchanged_on_install (__main__.Tests.test_preexisting_global_settings_unchanged_on_install) ... ok
+test_readonly_boot_refused (__main__.Tests.test_readonly_boot_refused) ... ok
+test_reinstall_is_noop (__main__.Tests.test_reinstall_is_noop) ... ok
+test_remove_absent_driver_is_noop (__main__.Tests.test_remove_absent_driver_is_noop) ... ok
+test_remove_managed_config_requests_all_affected_images (__main__.Tests.test_remove_managed_config_requests_all_affected_images) ... ok
+test_stage_missing_file_and_symlink (__main__.Tests.test_stage_missing_file_and_symlink) ... ok
+test_stale_plan_rejected (__main__.Tests.test_stale_plan_rejected) ... ok
+test_symlink_source_rejected (__main__.Tests.test_symlink_source_rejected) ... ok
+test_unidentified_generator_blocks_maintenance (__main__.Tests.test_unidentified_generator_blocks_maintenance) ... ok
+test_uninstall_preserves_modified_file (__main__.Tests.test_uninstall_preserves_modified_file) ... ok
+test_uninstall_refuses_manual (__main__.Tests.test_uninstall_refuses_manual) ... ok
+test_unknown_envy_source_no_mutation (__main__.Tests.test_unknown_envy_source_no_mutation) ... ok
+test_virtual_root_owner_for_unprivileged_test_actor (__main__.Tests.test_virtual_root_owner_for_unprivileged_test_actor) ... ok
+test_wrong_installed_mode_still_requires_repair (__main__.Tests.test_wrong_installed_mode_still_requires_repair) ... ok
+test_wrong_limine_hash_rejected (__main__.Tests.test_wrong_limine_hash_rejected) ... ok
+test_zero_status_without_published_image_rejected (__main__.Tests.test_zero_status_without_published_image_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 47 tests in 0.498s
+
+OK
+Exit: 0
+
+Contrato EnvyControl em fixtures
+$ python3 tests/envy_contract.py /tmp/opensense-envy-source-verified.py
+EnvyControl 3.5.2 audited source: 3 isolated scenarios passed (both modes + failed publication).
+Exit: 0
+
+Limite: o ambiente de preparação expõe somente UID 0; execução com UID real diferente de zero não foi possível. A reprodução e a matriz acima simulam metadados/ator, sem elevar privilégios. CI passa a exigir usuário não-root; sua execução no GitHub ainda está pendente.

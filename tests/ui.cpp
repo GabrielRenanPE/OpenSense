@@ -3,7 +3,46 @@
 #undef main
 #include <QTest>
 #include <QTemporaryDir>
+#include <QElapsedTimer>
+#include <QPointer>
 #include <iostream>
+
+struct WindowTest {
+  static int shutdown(QApplication &app, const QTemporaryDir &dir) {
+    const auto script = fs::path(dir.filePath("powerprofilesctl").toStdString());
+    std::ofstream(script) << "#!/bin/sh\n"
+        "if [ \"$1\" = list ]; then exec sleep 30; fi\n"
+        "if [ \"$2\" = power-saver ]; then exec sleep 30; fi\n"
+        "exit 1\n";
+    fs::permissions(script, fs::perms::owner_all);
+    qputenv("PATH", dir.path().toUtf8() + ':' + qgetenv("PATH"));
+    Window window;
+    window.show();
+    window.perform(QStringList{"profile:power-saver", "profile:performance"});
+    if (!window.actionProc || !window.actionProc->waitForStarted(1000) || !window.profileProc)
+      return 11;
+    QPointer<QProcess> action(window.actionProc), read(window.profileProc);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTimer::singleShot(0, &window, [&window] {
+      window.hide();
+      window.close();
+    });
+    QTimer::singleShot(7000, &app, &QCoreApplication::quit);
+    app.exec();
+    const bool closed = window.closing && !window.actionProc && !window.profileProc &&
+                        window.queue.isEmpty() && elapsed.elapsed() < 6000;
+    const bool readStopped = !read || read->state() == QProcess::NotRunning;
+    if (action) {
+      action->kill();
+      action->waitForFinished(1000);
+      delete action;
+    }
+    if (!closed || !readStopped) return 12;
+    std::cout << "Shutdown regression: hidden window exits with a stalled action and cancels polling.\n";
+    return 0;
+  }
+};
 
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -14,6 +53,7 @@ int main(int argc, char **argv) {
   app.setApplicationName("VisualRegression");
   app.setStyle("Fusion");
   app.setStyleSheet(kStyle);
+  if (app.arguments().contains("--shutdown")) return WindowTest::shutdown(app, config);
   QSettings().setValue("appearance/reduceMotion", false);
   Window window;
   window.show();
@@ -49,12 +89,13 @@ int main(int argc, char **argv) {
   QSettings().setValue("appearance/reduceMotion", false);
   for (auto kind : {StatusArt::Kind::Fan, StatusArt::Kind::Battery, StatusArt::Kind::Protection}) {
     StatusArt art(kind); art.resize(650,138); art.show();
-    const QStringList states = kind == StatusArt::Kind::Fan ? QStringList{"eco","auto","performance","manual"}
+    const QStringList states = kind == StatusArt::Kind::Fan ? QStringList{"eco","auto","performance","manual","uncertain"}
       : kind == StatusArt::Kind::Battery ? QStringList{"Charging","Discharging","Full","Not charging",""}
       : QStringList{"on","off",""};
     for (const auto &state : states) {
       QSettings().setValue("appearance/reduceMotion", false);
       art.setState(state, state, "Teste de estado", 65);
+      if (state == "uncertain" && art.animationRunning()) return 10;
       const auto first = art.grab().toImage();
       QTest::qWait(110);
       if (art.animationRunning() && first == art.grab().toImage()) return 6;

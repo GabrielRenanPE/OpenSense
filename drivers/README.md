@@ -1,101 +1,88 @@
-# Driver persistente — Acer Nitro ANV15-51
+# Driver opcional · acer-wmi-opensense 0.1.0
 
-## Compatibilidade
+**A atualização 0.6.6 do aplicativo preserva o driver que já funciona. Não execute manutenção de driver por rotina.**
 
-- Hardware: fabricante DMI `Acer`, produto DMI exato `Nitro ANV15-51`, x86_64.
-- Série de kernel habilitada para compilação: **7.3.x**. O funcionamento foi confirmado pelo usuário em **7.3.0-4-cachyos**, BIOS anteriormente informada V1.26. Outras revisões 7.3.x ainda dependem de compilação e teste.
-- O kernel LTS 6.18 e outras séries são ignorados por BUILD_EXCLUSIVE_KERNEL. Eles continuam com o driver fornecido pela distribuição; a leitura de RPM/manual pode não existir neles.
-- Não é um driver universal para Acer Nitro/Predator. Não force DMI ou parâmetros para outro modelo.
-- Driver `acer-wmi-opensense/0.1.0`; módulo resultante `acer_wmi`. O código operacional é o mesmo do experimento que funcionou, com MODULE_VERSION adicionado para identificação pelo DKMS.
+Os fontes, Makefile, Kbuild, patch e configuração DKMS 0.1.0 foram mantidos. O módulo resultante é `acer_wmi`; a adaptação DMI é específica do **Acer Nitro ANV15-51 x86_64, kernel 7.3.x**. Não é um driver universal. O funcionamento anterior foi relatado em 7.3.0-4-cachyos; os arquivos enviados também mostraram DKMS e PWM ativos em 7.3.1-1-cachyos. Esta beta não foi carregada no notebook durante sua preparação.
 
-## Instalação no CachyOS / Arch
+## Plano antes de instalar
 
-Os headers devem corresponder ao kernel que está em execução. O usuário já possui DKMS e headers 7.3.0-4. Se faltarem ferramentas, os nomes usuais de pacotes são `base-devel`, `dkms`, `linux-cachyos-headers`, `clang`, `llvm` e `lld`. Não faça atualização parcial dos headers; se atualizar kernel e headers juntos, reinicie no kernel correspondente antes de instalar.
-
-Feche o OpenSense depois de selecionar **Auto**. Na raiz do projeto, como usuário normal:
+Selecione Automático, feche o aplicativo e entre na raiz do projeto. Gerar o plano é uma consulta; sudo pode ser necessário para ler imagens em uma ESP restrita:
 
 ```bash
-bash install.sh
+sudo bash drivers/install-driver.sh --plan
 ```
 
-O aplicativo será compilado/testado/instalado e, somente no ANV15-51, o instalador configurará o driver como padrão. A senha é solicitada por sudo. Uma falha no driver é retornada como erro; a instalação do aplicativo que já terminou permanece.
+O JSON apresenta `errors`, `warnings`, `changes`, `noop`, `needs_sync` e `id`. Um plano com erros não é aplicado. `noop: true` indica que a instalação registrada já corresponde ao pedido; não recompila, não reinstala e não gera imagens.
 
-Somente o driver (para quem já tem OpenSense):
+Para uma instalação efetivamente necessária, revise o plano e substitua `ID_DO_PLANO` pelo `id` de 64 caracteres:
 
 ```bash
-bash install.sh --driver-only
+sudo bash drivers/install-driver.sh --apply ID_DO_PLANO
 ```
 
-Somente o aplicativo, sem tocar em drivers:
+**Somente se o plano indicar `needs_sync: true`**, a aplicação exige autorização adicional explícita:
 
 ```bash
-bash install.sh --app-only
+sudo bash drivers/install-driver.sh --apply ID_DO_PLANO --sync-boot
 ```
 
-O instalador não descarrega o driver em uso. Se terminar com sucesso, reinicie depois de selecionar Auto. Depois do boot:
+Mudança de configuração, imagem, montagem, fonte ou estado DKMS invalida o plano. Gere outro em vez de forçar. Não existe opção `--force` deste fluxo. `bash install.sh --driver-only` é um atalho para gerar o plano, sem aplicação automática.
+
+## Pré-condições
+
+São conferidos DMI, arquitetura, distribuição suportada (Arch/CachyOS), kernel, headers/Module.symvers, ferramentas de compilação correspondentes (GCC ou LLVM), DKMS, modinfo/depmod/lsinitcpio/findmnt, origem do módulo, fontes existentes, parâmetros de boot conflitantes, Linuwu, lockdown, lock pacman e callbacks DKMS. Configuração com callback de manutenção não reconhecido exige revisão antes da execução. Não se apaga lock nem se modifica uma opção para passar na verificação.
+
+Headers devem corresponder ao kernel em execução. Os pacotes usuais são `base-devel`, `dkms`, headers do seu kernel e, para kernel compilado com Clang, `clang llvm lld`. O instalador não instala dependências nem faz atualização parcial. Kernels 6.18/7.4/outras séries não são habilitados removendo uma restrição.
+
+## O que pode mudar
+
+1. Fontes verificadas em `/usr/src/acer-wmi-opensense-0.1.0`; árvore diferente ou com symlinks não é sobrescrita.
+2. Registro, build e instalação DKMS **somente para o kernel alvo**, usando o mecanismo normal de `updates/dkms`.
+3. `depmod` do kernel alvo e confirmação da resolução/versão com modinfo.
+4. Sincronização de imagens **somente se necessária**, porque a imagem contém acer-wmi ou uma remoção de configurações legadas afeta seu conteúdo; exige `--sync-boot`.
+5. Diário e backups em `/var/lib/opensense/transactions/`.
+
+**Não cria novas configurações modprobe.d/modules-load.** A identificação específica está no driver. Configurações globais antigas são preservadas ao instalar. Também não descarrega/recarrega módulo em uso, instala driver de bateria, manipula EFI/BootOrder, troca bootloader ou persiste velocidade Manual. O módulo em memória pode continuar sendo o anterior até uma inicialização posterior.
+
+O formato regular de imagens e sua integração precisam ser verificáveis. UKI, dracut isolado, configuração ambígua ou imagem sem inspeção interrompem a operação. Veja [compatibilidade](../docs/COMPATIBILIDADE.md). Uma geração externa pode ter efeitos adicionais por hooks; seu sucesso é verificado além do código de saída, mas isso não prova que o próximo boot funcionará.
+
+## Atualizações do kernel
+
+DKMS mantém `AUTOINSTALL=yes`, `BUILD_EXCLUSIVE_KERNEL=^7[.]3[.]` e arquitetura x86_64. A recompilação nas atualizações é responsabilidade da integração DKMS da distribuição. Headers e série permitida não garantem compatibilidade com toda revisão. O LTS continua com o driver da distribuição; opções globais preexistentes ainda podem afetá-lo.
+
+Quando houver suporte nativo equivalente validado para seu modelo, prefira-o e use o fluxo explícito de remoção deste módulo externo.
+
+## Remover somente este driver
+
+Primeiro retorne as ventoinhas ao Automático e feche a GUI:
 
 ```bash
-bash drivers/status.sh
+sudo bash drivers/remove-driver.sh --plan
 ```
 
-O esperado é um caminho `.../updates/dkms/acer-wmi.ko...`, versão carregada `0.1.0`, parâmetro `predator_v4` em `N`, arquivos pwm1/pwm2 e leituras RPM. `modinfo` sozinho consulta o módulo no disco; o status também lê a versão do módulo realmente carregado em /sys.
-
-## O que a instalação modifica
-
-1. Copia fontes para `/usr/src/acer-wmi-opensense-0.1.0`.
-2. Registra, compila e instala via DKMS para o kernel em execução. Não usa --force nem sobrescreve diretamente o .ko do pacote linux-cachyos.
-3. Confere se a resolução do módulo seleciona o arquivo DKMS esperado.
-4. Escreve apenas dois arquivos próprios:
-   - `/etc/modprobe.d/zzzz-opensense-anv15-51.conf`: seleciona a identificação específica (`predator_v4=0 force_series=0 force_caps=-1`).
-   - `/etc/modules-load.d/opensense-anv15-51.conf`: carrega `acer_wmi` no boot por meio da infraestrutura normal, com dependências.
-5. Regenera initramfs usando o gerador encontrado, incluindo variantes Limine. A ordem segue o script update-initramfs do CachyOS.
-
-Configurações anteriores não são apagadas. O arquivo com prefixo zzzz normalmente vem depois delas. Configurações personalizadas ordenadas depois dele, blacklists, regras `install acer_wmi`, ou flags de boot podem interferir; o status pós-boot é necessário. Parâmetros acer_wmi explícitos na linha de boot fazem o instalador parar antes de instalar.
-
-A configuração modprobe.d vale também para kernels sem esta adaptação. No LTS, isso pode remover as leituras obtidas anteriormente com predator_v4=1; não significa que o driver PWM foi instalado no LTS.
-
-O módulo acer_wmi_battery, a configuração da GPU e o limite de bateria não são alterados. O modo manual não é persistido: tornar o driver padrão não significa fixar uma velocidade no boot.
-
-## Atualizações de kernel
-
-AUTOINSTALL=yes permite ao mecanismo DKMS da distribuição recompilar nas atualizações da série 7.3.x, com os headers instalados. DKMS não garante compatibilidade com mudanças de API. Confira a saída da atualização e `dkms status`; se falhar, mantenha um kernel funcional disponível e investigue antes de depender do controle manual.
-
-Uma atualização para 7.4 ou outra série é deliberadamente ignorada até revisar o fonte. Não remova a restrição apenas para silenciar o aviso. Quando o kernel da distribuição oferecer suporte nativo completo ao ANV15-51, prefira remover este módulo externo e validar o suporte nativo.
-
-## Falhas e recuperação
-
-- Falha de build: as configurações de boot ainda não foram escritas. Consulte `/var/lib/dkms/acer-wmi-opensense/0.1.0/build/make.log`. O registro e as fontes podem permanecer para diagnóstico; use o desinstalador para remover o registro.
-- Falha de instalação/verificação: o módulo atual continua carregado. Não assuma que o próximo boot foi configurado; use o desinstalador ou corrija o erro e execute novamente.
-- Falha de initramfs: o instalador retorna erro e **não** informa sucesso. Não reinicie até corrigir e repetir a instalação ou a remoção. Não há rollback automático de imagens de boot parcialmente geradas.
-- Lockdown ativo: esta versão do instalador interrompe antes de instalar. Ela não desativa Secure Boot nem matrícula chaves. Instalação com assinatura e matrícula de chave exige um fluxo específico, ainda não incluído.
-- Unknown symbol: use modprobe, não insmod avulso; ele resolve dependências, inclusive sparse_keymap.
-
-## Remover somente o driver
-
-Selecione Auto no OpenSense e execute na raiz do projeto:
+Revise e aplique com o ID exibido; acrescente `--sync-boot` somente quando exigido pelo plano:
 
 ```bash
-sudo bash drivers/remove-driver.sh
+sudo bash drivers/remove-driver.sh --apply ID_DO_PLANO
 ```
 
-Isso remove todas as instalações DKMS desta versão e somente os dois arquivos de configuração gerenciados, recalcula dependências e regenera initramfs. Depois reinicie. O driver do pacote do kernel volta a ser selecionado; parâmetros anteriores voltam a valer. A fonte em /usr/src é preservada para auditoria. O aplicativo e a proteção de bateria permanecem instalados.
+A remoção atinge os registros DKMS **acer-wmi-opensense/0.1.0**, e apenas os arquivos legados abaixo que contenham o marcador exato de propriedade OpenSense:
 
-`sudo bash uninstall.sh` remove apenas o aplicativo, não o driver. Para remover ambos, execute primeiro o desinstalador do driver e depois o do aplicativo.
+- `/etc/modprobe.d/zzzz-opensense-anv15-51.conf`
+- `/etc/modules-load.d/opensense-anv15-51.conf`
 
-## Compartilhar / licenças
+A retirada dessas opções globais inclui no plano as imagens dos demais kernels instalados. As fontes são preservadas para auditoria. Módulo carregado, aplicativo e driver de bateria não são descarregados/removidos. Remover é permitido a partir de outro kernel para recuperação, desde que as imagens afetadas sejam verificáveis; não exige que o kernel em execução também seja 7.3.
 
-Distribua este projeto com a pasta completa `drivers/`, incluindo os fontes, Makefile, Kbuild, dkms.conf, patch, ORIGEM.txt, COPYING e estes documentos. Não distribua apenas um .ko: ele depende do kernel de destino.
+## Falhas
 
-O arquivo acer-wmi.c conserva os avisos originais e o identificador SPDX **GPL-2.0-or-later**. COPYING contém a GPLv2; a cláusula “or later” permanece no fonte. Os novos scripts de instalação e o empacotamento do driver também são disponibilizados sob GPL-2.0-or-later. Nesta edição pública, o aplicativo e os arquivos próprios também são oferecidos sob GPL-2.0-or-later; consulte ../NOTICE.md e ../LICENSE.
+Uma compilação malsucedida não elimina um registro DKMS anterior. Só registro/instalação criados pela tentativa são candidatos à reversão. Depois de uma falha durante remoção DKMS ou geração de imagens, **não se anuncia rollback completo**: o diário pode indicar `partial-recovery-required`. Não reinicie até conferir e recuperar as imagens pela integração real do sistema. Fontes podem permanecer mesmo quando a instalação falha.
 
-A implementação base é do projeto Linux, com os autores preservados. A adaptação de hardware deriva do patch de Justin Vargas abaixo; não apresente todo o driver como código novo do OpenSense. A adaptação para esta base mantém predator_v4=1 dentro da configuração específica, pois ela não tem os campos hwmon/platform_profile separados da referência. A identificação DMI usa correspondência exata.
+Não carregue `.ko` avulso com `insmod`: dependências como sparse_keymap precisam ser resolvidas pelo mecanismo de módulos. Este fluxo não usa recarga em tempo real. Não distribua módulos compilados para outro kernel.
 
-Fontes verificáveis:
-- https://lists.openwall.net/linux-kernel/2026/09/20/304
-- https://man.archlinux.org/man/dkms.8.en
-- https://man.archlinux.org/man/modprobe.d.5.en
-- https://github.com/CachyOS/cachyos-hooks/blob/master/update-initramfs
+[Recuperação](../docs/RECUPERACAO.md) · [Validação no notebook](../docs/VALIDACAO_NO_NOTEBOOK.md)
 
-## Validação desta entrega
+## Origem e licença
 
-O funcionamento físico do driver experimental foi confirmado pelo usuário antes deste empacotamento. A instalação DKMS, a assinatura e o boot desta versão precisam ser confirmados na máquina de destino; não foram executados no ambiente de preparação. Consulte VALIDACAO.md na raiz para as verificações locais.
+Preserve a pasta completa, incluindo COPYING, ORIGEM.txt e avisos originais no fonte. Base Acer WMI do Linux; referência da adaptação ANV15-51 atribuída a Justin Vargas. O commit upstream exato da base fornecida não foi verificado; não se reivindica autoria de todo o driver. GPL-2.0-or-later, conforme os cabeçalhos. Veja [NOTICE.md](../NOTICE.md).
+
+A sincronização de imagens e a troca de GPU também são recusadas quando há hooks executáveis externos de boot/pós-geração sem validação nesta beta. Eles são preservados. Consulte a seção de hooks em [compatibilidade](../docs/COMPATIBILIDADE.md).

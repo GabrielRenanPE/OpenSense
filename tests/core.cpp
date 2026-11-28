@@ -1,4 +1,4 @@
-#include "../src/system.hpp"
+#include "../src/power.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <unistd.h>
@@ -159,6 +159,7 @@ int main() {
     put(acer / "pwm1_enable", "1");
     put(acer / "pwm2_enable", "1");
     put(acer / "pwm1", "128");
+    put(acer / "pwm2", "128");
     check(fanState(fb).known && !fanState(fb).automatic &&
               fanState(fb).percent == 50,
           "PWM manual state and percent");
@@ -324,6 +325,57 @@ int main() {
     }
     check(threw && read(prof / "profile") == "balanced",
           "Unconfirmed profile is reported and not assumed");
+
+    const auto policy = root / "devices/system/cpu/cpufreq/policy0";
+    const auto governor = policy / "scaling_governor";
+    const auto epp = policy / "energy_performance_preference";
+    put(governor, "performance");
+    put(epp, "performance");
+    put(policy / "scaling_available_governors", "performance powersave");
+    put(policy / "energy_performance_available_preferences", "performance balance_performance power");
+    applyPowerSettings(cpuPowerSettings("eco", root), plain);
+    check(value(governor) == "powersave" && value(epp) == "power", "Eco sets Intel EPP");
+    applyPowerSettings(cpuPowerSettings("auto", root), plain);
+    check(value(epp) == "balance_performance", "Auto restores dynamic balanced EPP");
+    applyPowerSettings(cpuPowerSettings("performance", root), plain);
+    check(value(governor) == "performance", "Performance selects the available governor");
+
+    const auto pci = root / "bus/pci/devices";
+    const auto intel = pci / "0000:00:02.0";
+    const auto nvidia = pci / "0000:01:00.0";
+    const auto audio = pci / "0000:01:00.1";
+    put(intel / "class", "0x030000");
+    put(intel / "vendor", "0x8086");
+    put(intel / "boot_vga", "1");
+    put(nvidia / "class", "0x030000");
+    put(nvidia / "vendor", "0x10de");
+    put(nvidia / "boot_vga", "0");
+    put(nvidia / "driver/bind", "");
+    put(nvidia / "power/control", "on");
+    put(nvidia / "power/runtime_status", "active");
+    put(audio / "class", "0x040300");
+    put(audio / "vendor", "0x10de");
+    put(audio / "power/control", "on");
+    check(runtimeGpu(root) == nvidia, "Only the secondary NVIDIA is selected");
+    auto eco = gpuPowerSettings(runtimeGpu(root), "auto");
+    threw = false;
+    try {
+      applyPowerSettings(eco, [&audio, &plain](const fs::path &path, const std::string &v) {
+        if (path == audio / "power/control") throw std::runtime_error("write rejected");
+        plain(path, v);
+      });
+    } catch (const std::runtime_error &) { threw = true; }
+    check(threw && value(nvidia / "power/control") == "on",
+          "A partial PCI power change is rolled back");
+    applyPowerSettings(eco, plain);
+    check(value(nvidia / "power/control") == "auto" && value(audio / "power/control") == "auto" &&
+          value(nvidia / "power/runtime_status") == "active",
+          "Eco permits suspension without treating an active GPU as suspended");
+    applyPowerSettings(gpuPowerSettings(runtimeGpu(root), "on"), plain);
+    check(value(nvidia / "power/control") == "on" && value(audio / "power/control") == "auto",
+          "Performance keeps the graphics function awake");
+    put(intel / "boot_vga", "0");
+    check(runtimeGpu(root).empty(), "GPU runtime control requires hybrid graphics");
     put(bat / "charge_control_end_threshold", "80");
     put(bat / "status", "Discharging");
     put(bat / "scope", "Device");
@@ -348,11 +400,13 @@ int main() {
     linuwu.kind = FanKind::Linuwu;
     linuwu.speed = fanSpeed;
     put(fanSpeed, "1e30,1e30");
-    check(fanState(linuwu).known && fanState(linuwu).percent == -1,
+    check(!fanState(linuwu).known && fanState(linuwu).percent == -1,
           "Absurd Linuwu value yields no percent");
     put(fanSpeed, "150,150");
-    check(fanState(linuwu).known && fanState(linuwu).percent == -1,
+    check(!fanState(linuwu).known && fanState(linuwu).percent == -1,
           "Linuwu value above 100 yields no percent");
+    put(acer / "pwm1", "128");
+    put(acer / "pwm2", "128");
     auto absurd = [&](const fs::path &p, const std::string &v) {
       auto n = p.filename().string();
       if (n.rfind("pwm", 0) == 0 && n.find("_enable") == std::string::npos) {
@@ -367,8 +421,68 @@ int main() {
     } catch (const std::exception &e) {
       threw = std::string(e.what()).find("não confirmou") != std::string::npos;
     }
-    check(threw && read(acer / "pwm1_enable") == "1",
+    check(threw && read(acer / "pwm1_enable") == "2",
           "Absurd PWM readback is never treated as confirmed");
+    // ---- 0.6.6: failure matrix, both channel values and modes ----
+    check(allowed("gpu-plan-hybrid") && allowed("gpu-integrated:" + std::string(64, 'a')) &&
+          !allowed("gpu-hybrid") && !allowed("gpu-hybrid:bad") &&
+          !allowed("gpu-hybrid:" + std::string(64, 'g')), "GPU requires a bounded plan token");
+    put(acer / "pwm1", "200"); put(acer / "pwm2", "100");
+    put(acer / "pwm1_enable", "1"); put(acer / "pwm2_enable", "1");
+    auto mixed = fanState(fb);
+    check(mixed.divergent && mixed.percent == -1 && mixed.channels.size() == 2,
+          "Unequal manual channels never collapse to first channel");
+    check(fanChannelSummary(mixed).find("78%") != std::string::npos &&
+          fanChannelSummary(mixed).find("39%") != std::string::npos, "Channel summary keeps both values");
+    for (auto modes : {std::pair<const char *, const char *>{"1","1"}, {"2","2"}, {"1","2"}, {"0","0"}}) {
+      for (int fault = 1; fault <= 4; ++fault) {
+        put(acer / "pwm1_enable", modes.first); put(acer / "pwm2_enable", modes.second);
+        put(acer / "pwm1", "211"); put(acer / "pwm2", "167");
+        int calls = 0; bool failed = false;
+        try {
+          applyHwmonFan(fb, "fan-manual:40", [&](const fs::path &path, const std::string &v) {
+            if (++calls == fault) throw std::runtime_error("injected write failure");
+            plain(path, v);
+          });
+        } catch (const std::exception &e) {
+          failed = std::string(e.what()).find("Estado anterior restaurado") != std::string::npos;
+        }
+        check(failed && read(fb.enable[0]) == modes.first && read(fb.enable[1]) == modes.second,
+              "Failure restores each original channel mode");
+        check((std::string(modes.first) != "1" || read(fb.pwm[0]) == "211") &&
+              (std::string(modes.second) != "1" || read(fb.pwm[1]) == "167"),
+              "Failure restores every previous manual setpoint");
+      }
+    }
+    put(fb.enable[0], "1"); put(fb.enable[1], "1"); put(fb.pwm[0], "211"); put(fb.pwm[1], "167");
+    bool recovered = false;
+    try {
+      applyHwmonFan(fb, "fan-manual:40", [&](const fs::path &path, const std::string &v) {
+        if (path == fb.pwm[1] || (path == fb.pwm[0] && v == "211")) throw std::runtime_error("persistent failure");
+        plain(path, v);
+      });
+    } catch (const std::exception &e) { recovered = std::string(e.what()).find("Automático confirmado") != std::string::npos; }
+    check(recovered && fanState(fb).automatic, "Failed manual rollback falls back to confirmed Auto");
+    put(fb.enable[0], "1"); put(fb.enable[1], "1");
+    bool partial = false;
+    try {
+      applyHwmonFan(fb, "fan-auto", [&](const fs::path &path, const std::string &v) {
+        if (path == fb.enable[0]) throw std::runtime_error("first channel unavailable");
+        plain(path,v);
+      });
+    } catch (const std::exception &e) { partial = std::string(e.what()).find("não confirmado") != std::string::npos; }
+    check(partial && read(fb.enable[1]) == "2" && read(fb.enable[0]) == "1",
+          "Auto attempts other channels and never rolls recovered channel back to Manual");
+    put(fanSpeed, "45,65");
+    check(fanState(linuwu).divergent && fanState(linuwu).percent == -1, "Linuwu unequal values explicit");
+    bool linuwuRestored = false;
+    try {
+      applyLinuwuFan(linuwu,"fan-manual:50",[&](const fs::path &path,const std::string &v) {
+        if (v == "50,50") { put(path,"50,45"); return; }
+        plain(path,v);
+      });
+    } catch (const std::exception &e) { linuwuRestored = std::string(e.what()).find("restaurado") != std::string::npos; }
+    check(linuwuRestored && read(fanSpeed)=="45,65", "Linuwu failed readback restores both values");
     // ---- compatibilidade com o núcleo original (0.3.2) ----
     fs::remove_all(root / "class/power_supply");
     auto bat7 = root / "class/power_supply/BAT7";

@@ -1,4 +1,4 @@
-#include "system.hpp"
+#include "power.hpp"
 #include <fcntl.h>
 #include <iostream>
 #include <sys/file.h>
@@ -6,12 +6,7 @@
 #include <unistd.h>
 using namespace osense;
 
-// Grava em um atributo permitido; o caminho canônico é revalidado a cada vez.
-static void writeAttribute(const fs::path &target, const std::string &value,
-                           bool battery) {
-  auto path = fs::canonical(target);
-  if (!permittedTarget(path, battery))
-    throw std::runtime_error("Interface de hardware inesperada.");
+static void writeSysfs(const fs::path &path, const std::string &value) {
   std::ofstream f(path);
   if (!f)
     throw std::runtime_error("Driver não permitiu a escrita.");
@@ -21,7 +16,22 @@ static void writeAttribute(const fs::path &target, const std::string &value,
     throw std::runtime_error("Driver recusou a alteração.");
 }
 
+// Grava em um atributo permitido; o caminho canônico é revalidado a cada vez.
+static void writeAttribute(const fs::path &target, const std::string &value,
+                           bool battery) {
+  auto path = fs::canonical(target);
+  if (!permittedTarget(path, battery))
+    throw std::runtime_error("Interface de hardware inesperada.");
+  writeSysfs(path, value);
+}
+
 int main(int argc, char **argv) {
+#ifdef OPENSENSE_POWER_ONLY
+  if (argc != 2 || !livePowerOperation(argv[1])) {
+    std::cerr << "Operação fora do controle de energia em tempo real.\n";
+    return 2;
+  }
+#else
   if (argc != 2 || !allowed(argv[1])) {
     std::cerr << "Operação não permitida.\n";
     return 2;
@@ -30,10 +40,12 @@ int main(int argc, char **argv) {
   // This binary has a separate Polkit action. Never permit GPU/battery here.
   const std::string operation = argv[1];
   if (!(operation.rfind("fan-", 0) == 0 ||
-        operation.rfind("profile-", 0) == 0)) {
+        operation.rfind("profile-", 0) == 0 ||
+        operation.rfind("governor-", 0) == 0)) {
     std::cerr << "Operação fora do controle de resfriamento.\n";
     return 2;
   }
+#endif
 #endif
   if (geteuid() != 0) {
     std::cerr << "Autenticação administrativa necessária.\n";
@@ -46,25 +58,52 @@ int main(int argc, char **argv) {
   }
   std::string cmd = argv[1];
   try {
-#ifndef OPENSENSE_FAN_ONLY
+#if !defined(OPENSENSE_FAN_ONLY) && !defined(OPENSENSE_POWER_ONLY)
     if (cmd.rfind("gpu-", 0) == 0) {
       struct stat st{};
-      if (stat("/usr/bin/envycontrol", &st) || st.st_uid != 0 ||
-          (st.st_mode & 0022) || !S_ISREG(st.st_mode))
-        throw std::runtime_error(
-            "Instale o EnvyControl pelo gerenciador de pacotes. Executável "
-            "confiável não encontrado em /usr/bin/envycontrol.");
-      char program[] = "/usr/bin/envycontrol", sw[] = "-s", hybrid[] = "hybrid",
-           integrated[] = "integrated";
-      char *args[] = {program, sw, cmd == "gpu-hybrid" ? hybrid : integrated,
-                      nullptr};
-      char path[] = "PATH=/usr/sbin:/usr/bin:/sbin:/bin", home[] = "HOME=/root",
-           lang[] = "LC_ALL=C";
+      const char *script = OPENSENSE_MAINTENANCE_PATH;
+      if (lstat(script, &st) || st.st_uid != 0 || (st.st_mode & 0022) || !S_ISREG(st.st_mode))
+        throw std::runtime_error("Auxiliar de manutenção ausente ou não confiável. Reinstale o aplicativo.");
+      std::error_code error;
+      auto real = fs::canonical(script, error);
+      if (error) throw std::runtime_error("Caminho de manutenção inválido.");
+      for (auto parent = real.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+        if (stat(parent.c_str(), &st) || st.st_uid != 0 || (st.st_mode & 0022))
+          throw std::runtime_error("Diretório do auxiliar sem permissões confiáveis.");
+        if (parent == parent.root_path()) break;
+      }
+      const bool plan = cmd.rfind("gpu-plan-", 0) == 0;
+      const auto mode = plan ? cmd.substr(9) : cmd.substr(4, cmd.find(':') - 4);
+      const auto token = plan ? std::string() : cmd.substr(cmd.find(':') + 1);
+      char python[] = "/usr/bin/python3", isolated[] = "-I";
+      char planArg[] = "gpu-plan", applyArg[] = "gpu-apply", planFlag[] = "--plan";
+      char *args[] = {python, isolated, const_cast<char *>(script), plan ? planArg : applyArg,
+        const_cast<char *>(mode.c_str()), plan ? nullptr : planFlag,
+        plan ? nullptr : const_cast<char *>(token.c_str()), nullptr};
+      char path[] = "PATH=/usr/sbin:/usr/bin:/sbin:/bin", home[] = "HOME=/root", lang[] = "LC_ALL=C";
       char *env[] = {path, home, lang, nullptr};
-      execve(program, args, env);
-      throw std::runtime_error("Não foi possível iniciar o EnvyControl.");
+      execve(python, args, env);
+      throw std::runtime_error("Não foi possível iniciar a manutenção gráfica validada.");
     }
 #endif
+#ifdef OPENSENSE_POWER_ONLY
+    if (cmd == "gpu-runtime-auto" || cmd == "gpu-runtime-on") {
+      auto settings = gpuPowerSettings(runtimeGpu(), cmd.substr(12));
+      if (settings.empty()) throw std::runtime_error("NVIDIA secundária compatível não encontrada.");
+      applyPowerSettings(settings, [](const fs::path &attribute, const std::string &next) {
+        auto device = fs::canonical(attribute.parent_path().parent_path());
+        auto path = fs::canonical(attribute);
+        if (device.string().rfind("/sys/devices/pci", 0) != 0 ||
+            path != device / "power/control" || value(device / "vendor") != "0x10de" ||
+            (next != "auto" && next != "on"))
+          throw std::runtime_error("Interface de energia PCI inesperada.");
+        writeSysfs(path, next);
+      });
+      std::cout << (cmd == "gpu-runtime-auto" ? "Suspensão da NVIDIA permitida quando ociosa.\n"
+                                               : "Política NVIDIA sempre disponível confirmada.\n");
+      return 0;
+    }
+#else
     if (cmd.rfind("profile-", 0) == 0) {
       if (!isAcer())
         throw std::runtime_error(
@@ -103,11 +142,24 @@ int main(int argc, char **argv) {
                      "na Visão geral.\n";
         return 0;
       }
-      writeAttribute(fb.speed, commandValue(cmd, false), false);
+      applyLinuwuFan(fb, cmd, [](const fs::path &p, const std::string &v) { writeAttribute(p, v, false); });
       std::cout << "Comando enviado. Confira a rotação informada pelos "
                    "sensores.\n";
       return 0;
     }
+    if (cmd == "governor-performance" || cmd == "governor-powersave" || cmd == "governor-balanced") {
+      auto settings = cpuPowerSettings(cmd == "governor-powersave" ? "eco" :
+                                       cmd == "governor-balanced" ? "auto" : "performance");
+      if (settings.empty()) throw std::runtime_error("Política de CPU indisponível para este modo.");
+      applyPowerSettings(settings, [](const fs::path &attribute, const std::string &next) {
+        if (fs::canonical(attribute) != attribute)
+          throw std::runtime_error("Interface de energia da CPU inesperada.");
+        writeSysfs(attribute, next);
+      });
+      std::cout << "Política de energia da CPU confirmada.\n";
+      return 0;
+    }
+#endif
 #ifndef OPENSENSE_FAN_ONLY
     Control c = protection();
     if (c.path.empty())

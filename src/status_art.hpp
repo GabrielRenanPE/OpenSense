@@ -61,7 +61,7 @@ private:
   int percent=-1;
   QTimer tick;
   bool animatable() const {
-    return kind == Kind::Fan ? !state.isEmpty()
+    return kind == Kind::Fan ? (state == "eco" || state == "auto" || state == "performance" || state == "manual")
       : kind == Kind::Protection ? (state=="on" || state=="off")
       : (state=="Charging" || state=="Discharging");
   }

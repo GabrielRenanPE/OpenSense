@@ -15,4 +15,15 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/opensense-fan-helper</annotate>
   </action>
+  <action id="org.opensense.power.control">
+    <description>Control battery protection and NVIDIA runtime power with OpenSense</description>
+    <description xml:lang="pt_BR">Controlar a proteção da bateria e a energia da NVIDIA pelo OpenSense</description>
+    <message>Power control requires a local active session.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/opensense-power-helper</annotate>
+  </action>
 </policyconfig>

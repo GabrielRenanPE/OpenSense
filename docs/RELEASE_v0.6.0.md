@@ -1,3 +1,5 @@
+> Documento histórico da 0.6.0; para a candidata atual use RELEASE_v0.6.6.md.
+
 # OpenSense v0.6.0 — beta
 
 Primeiro pacote preparado para publicação do OpenSense: uma central nativa para notebooks Acer no Linux.

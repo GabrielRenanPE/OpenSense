@@ -1,26 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-source ./common.sh
-require_root
-exec 9>/run/opensense-driver.lock
-flock -n 9 || fail 'Outra operação do driver está em andamento.'
-select_initramfs
-check_owned "$config"
-check_owned "$boot_config"
-if [[ -n $(dkms status -m "$name" -v "$version") ]]; then
-  dkms remove -m "$name" -v "$version" --all
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+source_dir="$PWD/drivers/acer-wmi-opensense-0.1.0"
+if [[ ${1:-} == --apply ]]; then
+  [[ $# -ge 2 ]] || { echo 'Informe o ID do plano revisado.' >&2; exit 2; }
+  plan=$2; shift 2
+  exec /usr/bin/python3 -I maintenance/opensense_maintenance.py driver-apply remove --source "$source_dir" --plan "$plan" "$@"
 fi
-rm -f -- "$config" "$boot_config"
-# Keep source files for inspection and reliable recovery; DKMS registration is removed.
-for directory in /lib/modules/*; do
-  [[ -d "$directory" ]] || continue
-  depmod -a "${directory##*/}"
-done
-if ! "${regen[@]}"; then
-  fail 'Falha ao regenerar initramfs. Não reinicie até corrigir e repetir este comando.'
-fi
-echo 'Driver DKMS removido. Fontes preservadas em /usr/src para auditoria.'
-echo 'O driver em execução permanece até reiniciar. Selecione Auto no OpenSense antes de reiniciar.'
-echo 'As configurações anteriores do acer_wmi voltam a valer; acer_wmi_battery não foi alterado.'
+[[ $# == 0 || ${1:-} == --plan ]] || { echo 'Uso: sudo bash drivers/remove-driver.sh [--plan|--apply ID [--sync-boot]]' >&2; exit 2; }
+exec /usr/bin/python3 -I maintenance/opensense_maintenance.py driver-plan remove --source "$source_dir"

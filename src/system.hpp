@@ -162,10 +162,14 @@ struct Sensor {
   std::string chip, label, unit;
   std::optional<double> value;
 };
-inline std::vector<Sensor> sensors(const fs::path &sys = "/sys") {
+inline std::vector<Sensor> sensors(const fs::path &sys = "/sys",
+                                   bool includeNvidia = true) {
   std::vector<Sensor> result;
   for (auto chip : children(sys / "class/hwmon")) {
     auto name = read(chip / "name");
+    if (!includeNvidia && (name == "nouveau" || name == "nvidia" ||
+                           value(chip / "device/vendor") == "0x10de"))
+      continue;
     for (auto p : children(chip)) {
       auto n = p.filename().string();
       bool temp = n.rfind("temp", 0) == 0, fan = n.rfind("fan", 0) == 0;
@@ -232,44 +236,71 @@ inline FanBackend fanBackend(const fs::path &root = "/sys") {
 inline int pwmFromPercent(int percent) { return (percent * 255 + 50) / 100; }
 inline int percentFromPwm(int pwm) { return (pwm * 100 + 127) / 255; }
 
+struct FanChannel {
+  std::string mode;
+  std::optional<int> pwm;
+};
 struct FanState {
   bool known = false;
   bool automatic = false;
-  int percent = -1; // somente em modo manual
+  bool divergent = false;
+  int percent = -1; // only when every channel agrees
+  std::vector<FanChannel> channels;
 };
+inline std::vector<int> linuwuValues(const std::string &text) {
+  auto comma = text.find(',');
+  if (comma == std::string::npos || text.find(',', comma + 1) != std::string::npos) return {};
+  auto a = number(text.substr(0, comma)), b = number(text.substr(comma + 1));
+  if (!a || !b || *a != std::floor(*a) || *b != std::floor(*b)) return {};
+  auto x = boundedInt(a, 0, 100), y = boundedInt(b, 0, 100);
+  return x && y ? std::vector<int>{*x, *y} : std::vector<int>{};
+}
 inline FanState fanState(const FanBackend &fb) {
   FanState st;
-  if (fb.kind == FanKind::HwmonPwm && !fb.enable.empty()) {
+  if (fb.kind == FanKind::HwmonPwm && !fb.enable.empty() && fb.enable.size() == fb.pwm.size()) {
     bool allAuto = true, allManual = true;
-    for (auto &e : fb.enable) {
-      auto v = value(e);
-      allAuto = allAuto && v == kPwmAuto;
-      allManual = allManual && v == kPwmManual;
+    for (size_t i = 0; i < fb.enable.size(); ++i) {
+      auto mode = value(fb.enable[i]);
+      st.channels.push_back({mode, boundedInt(number(value(fb.pwm[i])), 0, 255)});
+      allAuto = allAuto && mode == kPwmAuto;
+      allManual = allManual && mode == kPwmManual;
     }
-    if (allAuto) {
-      st.known = st.automatic = true;
-    } else if (allManual) {
-      st.known = true;
-      if (auto n = boundedInt(number(value(fb.pwm[0])), 0, 255))
-        st.percent = percentFromPwm(*n);
-    }
+    st.known = allAuto || allManual;
+    st.automatic = allAuto;
+    if (allManual) {
+      const auto first = st.channels[0].pwm;
+      bool equal = first.has_value();
+      for (const auto &c : st.channels) equal = equal && c.pwm && c.pwm == first;
+      if (equal) st.percent = percentFromPwm(*first);
+      else st.divergent = true;
+    } else if (!allAuto) st.divergent = true;
   } else if (fb.kind == FanKind::Linuwu) {
-    auto v = value(fb.speed);
-    auto comma = v.find(',');
-    if (comma == std::string::npos)
-      return st;
-    auto a = number(v.substr(0, comma)), b = number(v.substr(comma + 1));
-    if (!a || !b)
-      return st;
-    st.known = true;
-    if (*a == 0 && *b == 0)
-      st.automatic = true;
-    else if (*a == *b) {
-      if (auto pct = boundedInt(a, 0, 100))
-        st.percent = *pct;
+    auto text = value(fb.speed);
+    auto values = linuwuValues(text);
+    if (values.size() == 2) {
+      st.known = true;
+      st.automatic = values[0] == 0 && values[1] == 0;
+      st.divergent = values[0] != values[1];
+      for (int pct : values) st.channels.push_back({pct == 0 ? "2" : "1", pwmFromPercent(pct)});
+      if (!st.automatic && !st.divergent) st.percent = values[0];
+    } else if (text.find(',') != std::string::npos) {
+      st.divergent = true; // invalid data must never become a plausible percentage
     }
   }
   return st;
+}
+inline std::string fanChannelSummary(const FanState &state) {
+  std::string out;
+  for (size_t i = 0; i < state.channels.size(); ++i) {
+    const auto &c = state.channels[i];
+    if (!out.empty()) out += " · ";
+    out += "Canal " + std::to_string(i + 1) + ": ";
+    if (c.mode == "2") out += "Automático";
+    else if (c.mode == "0") out += "Máximo (firmware)";
+    else if (c.mode == "1") out += c.pwm ? "Manual " + std::to_string(percentFromPwm(*c.pwm)) + "%" : "Manual, leitura inválida";
+    else out += "estado desconhecido";
+  }
+  return out.empty() ? "Sem confirmação dos canais" : out;
 }
 
 // "fan-manual:60" → 60, somente inteiros de 25 a 100 sem sinal nem espaços.
@@ -301,51 +332,86 @@ inline bool manualSpeedSafe(int percent, std::optional<double> cpuTemp) {
 }
 
 
-// Aplica auto/máximo/manual na interface hwmon (pwmN / pwmN_enable). O escritor
-// é injetado: o auxiliar usa um que revalida o caminho; os testes usam arquivos.
-// Se algo falhar depois de entrar em manual, devolve o modo anterior para não
-// deixar a ventoinha presa em uma velocidade desconhecida.
+// Writes are injectable for isolated failure tests. Recovery is confirmed by
+// readback per channel; a failed Auto request is never rolled back to Manual.
 using WriteFn = std::function<void(const fs::path &, const std::string &)>;
+inline bool restoreHwmonAuto(const FanBackend &fb, const WriteFn &write) {
+  for (const auto &e : fb.enable) {
+    try { write(e, kPwmAuto); } catch (...) {} // continue with the other channels
+  }
+  return !fb.enable.empty() && std::all_of(fb.enable.begin(), fb.enable.end(),
+      [](const fs::path &e) { return value(e) == kPwmAuto; });
+}
 inline void applyHwmonFan(const FanBackend &fb, const std::string &cmd,
                           const WriteFn &write) {
-  std::vector<std::string> before;
-  for (auto &e : fb.enable)
-    before.push_back(value(e));
+  if (fb.enable.empty() || fb.enable.size() != fb.pwm.size())
+    throw std::runtime_error("Interface PWM incompleta. Nenhuma alteração enviada.");
+  if (cmd == "fan-auto") {
+    if (!restoreHwmonAuto(fb, write))
+      throw std::runtime_error("Retorno ao Automático não confirmado em todos os canais. " + fanChannelSummary(fanState(fb)));
+    return;
+  }
+  int percent = cmd == "fan-max" ? kFanMax : manualPercent(cmd).value_or(-1);
+  if (percent < kFanMin || percent > kFanMax)
+    throw std::runtime_error("Comando de ventoinha inválido.");
+  const auto before = fanState(fb);
+  bool restorable = before.channels.size() == fb.enable.size();
+  for (const auto &c : before.channels)
+    restorable = restorable && (c.mode == "2" || c.mode == "0" || (c.mode == "1" && c.pwm));
+  if (!restorable)
+    throw std::runtime_error("Estado anterior inválido. Use Retornar ao Automático antes do Manual.");
+  const int target = pwmFromPercent(percent);
   try {
-    if (cmd == "fan-auto") {
-      for (auto &e : fb.enable)
-        write(e, kPwmAuto);
-      for (auto &e : fb.enable)
-        if (value(e) != kPwmAuto)
-          throw std::runtime_error("O driver não confirmou o modo automático.");
-      return;
-    }
-    int percent = cmd == "fan-max" ? kFanMax : -1;
-    if (auto p = manualPercent(cmd))
-      percent = *p;
-    if (percent < kFanMin)
-      throw std::runtime_error("Comando de ventoinha inválido.");
-    int target = pwmFromPercent(percent);
-    for (auto &e : fb.enable)
-      write(e, kPwmManual);
-    for (auto &p : fb.pwm)
-      write(p, std::to_string(target));
+    for (const auto &e : fb.enable) write(e, kPwmManual);
+    for (const auto &p : fb.pwm) write(p, std::to_string(target));
     for (size_t i = 0; i < fb.pwm.size(); ++i) {
       auto now = boundedInt(number(value(fb.pwm[i])), 0, 255);
-      if (value(fb.enable[i]) != kPwmManual || !now ||
-          std::abs(*now - target) > 3)
-        throw std::runtime_error(
-            "A escrita foi enviada, mas o driver não confirmou a velocidade "
-            "solicitada.");
+      if (value(fb.enable[i]) != kPwmManual || !now || std::abs(*now - target) > 3)
+        throw std::runtime_error("O driver não confirmou a velocidade solicitada.");
     }
-  } catch (...) {
-    for (size_t i = 0; i < fb.enable.size(); ++i)
-      if (!before[i].empty())
-        try {
-          write(fb.enable[i], before[i]);
-        } catch (...) {
-        }
-    throw;
+  } catch (const std::exception &error) {
+    // Restore the previous manual values, not just pwmN_enable. In Auto the
+    // PWM is firmware-controlled and must not be restored as a manual setpoint.
+    for (size_t i = 0; i < fb.enable.size(); ++i) {
+      const auto &c = before.channels[i];
+      try {
+        if (c.mode == "1" && value(fb.pwm[i]) != std::to_string(*c.pwm))
+          write(fb.pwm[i], std::to_string(*c.pwm));
+        write(fb.enable[i], c.mode);
+      } catch (...) {} // confirmed below; never claim an unverified rollback
+    }
+    bool restored = true;
+    for (size_t i = 0; i < fb.enable.size(); ++i) {
+      const auto &c = before.channels[i];
+      restored = restored && value(fb.enable[i]) == c.mode;
+      if (c.mode == "1") restored = restored && boundedInt(number(value(fb.pwm[i])), 0, 255) == c.pwm;
+    }
+    std::string result;
+    if (restored) result = "Estado anterior restaurado e confirmado por canal.";
+    else if (restoreHwmonAuto(fb, write)) result = "Restauração anterior falhou; Automático confirmado em todos os canais.";
+    else result = "RECUPERAÇÃO NÃO CONFIRMADA. Confira as RPM e tente Retornar ao Automático.";
+    throw std::runtime_error(std::string(error.what()) + " " + result + " " + fanChannelSummary(fanState(fb)));
+  }
+}
+inline std::string commandValue(const std::string &cmd, bool standard);
+inline void applyLinuwuFan(const FanBackend &fb, const std::string &cmd, const WriteFn &write) {
+  const auto target = commandValue(cmd, false);
+  if (target.empty() || cmd.rfind("fan-", 0) != 0) throw std::runtime_error("Comando de ventoinha inválido.");
+  const auto before = value(fb.speed);
+  try {
+    write(fb.speed, target);
+    if (value(fb.speed) != target) throw std::runtime_error("Linuwu não confirmou a velocidade solicitada.");
+  } catch (const std::exception &error) {
+    bool restored = false;
+    if (cmd != "fan-auto" && linuwuValues(before).size() == 2) {
+      try { write(fb.speed, before); restored = value(fb.speed) == before; } catch (...) {}
+    }
+    bool automatic = false;
+    if (!restored) {
+      try { write(fb.speed, "0,0"); } catch (...) {}
+      automatic = value(fb.speed) == "0,0";
+    }
+    throw std::runtime_error(std::string(error.what()) + (restored ? " Estado anterior restaurado." : automatic ? " Automático confirmado." : " RECUPERAÇÃO NÃO CONFIRMADA."));
   }
 }
 
@@ -443,12 +509,23 @@ inline std::string applyPlatformProfile(const ProfileTarget &target,
 
 // ----------------------------------------------------------- ações do auxiliar
 inline bool allowed(const std::string &cmd) {
-  for (auto fixed : {"gpu-hybrid", "gpu-integrated", "battery-on",
+  for (const auto &prefix : {std::string("gpu-hybrid:"), std::string("gpu-integrated:")})
+    if (cmd.rfind(prefix, 0) == 0) {
+      const auto token = cmd.substr(prefix.size());
+      return token.size() == 64 && std::all_of(token.begin(), token.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    }
+  for (auto fixed : {"gpu-plan-hybrid", "gpu-plan-integrated", "battery-on",
                      "battery-off", "fan-auto", "fan-max", "profile-eco",
-                     "profile-auto", "profile-performance"})
+                     "profile-auto", "profile-performance",
+                     "governor-performance", "governor-powersave", "governor-balanced"})
     if (cmd == fixed)
       return true;
   return manualPercent(cmd).has_value();
+}
+inline bool livePowerOperation(const std::string &cmd) {
+  return cmd == "battery-on" || cmd == "battery-off" ||
+         cmd == "gpu-runtime-auto" || cmd == "gpu-runtime-on";
 }
 inline std::string commandValue(const std::string &cmd, bool standard) {
   if (cmd == "battery-on")

@@ -16,6 +16,6 @@ O aplicativo, os auxiliares, scripts próprios, testes, documentação e recurso
 
 ## Dependências externas
 
-Qt, Polkit, EnvyControl, DKMS e ferramentas do sistema não são redistribuídos neste pacote de fontes. São projetos independentes, com suas próprias licenças e autores. O aplicativo é ligado dinamicamente ao Qt. A integração com EnvyControl ocorre por execução do programa externo instalado no sistema.
+Qt, Polkit, EnvyControl, DKMS e ferramentas do sistema não são redistribuídos neste pacote de fontes. São projetos independentes, com suas próprias licenças e autores. O aplicativo é ligado dinamicamente ao Qt. A consulta do estado usa o programa externo instalado. Para trocar modos, a manutenção da 0.6.6 valida o hash do módulo Python instalado do EnvyControl e usa a implementação auditada com pontos de escrita e geração substituídos por operações verificadas. O código do EnvyControl não é redistribuído neste pacote.
 
 Acer, Nitro e NitroSense são nomes de seus respectivos titulares. Não há afiliação, endosso ou suporte oficial da Acer para este projeto.

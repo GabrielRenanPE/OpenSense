@@ -1,4 +1,4 @@
-#include "system.hpp"
+#include "power.hpp"
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -20,6 +20,7 @@
 #include <QPainterPath>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QProgressBar>
@@ -43,7 +44,7 @@
 #include <QUrl>
 using namespace osense;
 
-static const char *kVersion = "0.6.0";
+static const char *kVersion = "0.6.6";
 
 static QString qs(const std::string &s) { return QString::fromStdString(s); }
 static QString displayValue(std::optional<double> v, QString suffix = "",
@@ -52,16 +53,19 @@ static QString displayValue(std::optional<double> v, QString suffix = "",
            : QStringLiteral("Sem leitura");
 }
 static bool trusted(const char *path) {
-  struct stat s{};
-  return !stat(path, &s) && s.st_uid == 0 && !(s.st_mode & 0022) &&
-         S_ISREG(s.st_mode);
+  struct stat st{};
+  if (lstat(path, &st) || st.st_uid != 0 || (st.st_mode & 0022) || !S_ISREG(st.st_mode)) return false;
+  std::error_code error;
+  auto real = fs::canonical(path, error);
+  if (error) return false;
+  for (auto parent = real.parent_path(); !parent.empty(); parent = parent.parent_path()) {
+    if (stat(parent.c_str(), &st) || st.st_uid != 0 || (st.st_mode & 0022)) return false;
+    if (parent == parent.root_path()) break;
+  }
+  return true;
 }
-static QString helperPath() {
-  for (auto p :
-       {"/usr/local/libexec/opensense-helper", "/usr/libexec/opensense-helper"})
-    if (trusted(p))
-      return p;
-  return {};
+static QString powerHelperPath() {
+  return trusted(OPENSENSE_POWER_HELPER_PATH) ? QStringLiteral(OPENSENSE_POWER_HELPER_PATH) : QString();
 }
 static QString coolingHelperPath() {
   for (auto p : {"/usr/local/libexec/opensense-fan-helper", "/usr/libexec/opensense-fan-helper"})
@@ -300,6 +304,7 @@ public:
 
 // ------------------------------------------------------------------ janela
 class Window : public QMainWindow {
+  friend struct WindowTest;
   QStackedWidget *stack = new QStackedWidget;
   QListWidget *nav = new QListWidget;
   QLabel *cpu, *ram, *battery, *gpu, *fansCard, *modeCard, *notice,
@@ -316,20 +321,23 @@ class Window : public QMainWindow {
   Gauge *gaugeGpu = new Gauge("Ventoinha da GPU", 8000);
   QCheckBox *queryGpu = new QCheckBox("Mostrar temperatura e uso da NVIDIA");
   QPlainTextEdit *details = new QPlainTextEdit;
-  QPushButton *hybrid, *integrated, *protect, *unprotect, *applyManual;
+  QPushButton *gpuPerformance, *gpuEconomy, *protect, *unprotect, *applyManual, *recoverAuto;
   QSlider *slider = new QSlider(Qt::Horizontal);
   QWidget *manualPanel = nullptr;
   QButtonGroup *modeGroup = new QButtonGroup(this);
   QMap<QString, QPushButton *> modeButtons;
-  QProcess *actionProc = nullptr, *gpuProc = nullptr, *envyProc = nullptr,
-           *profileProc = nullptr;
-  QString configuredMode, currentProfile, profileOutput, lastError, shownMode;
-  QStringList availableProfiles, queue;
-  QTimer timer, slowTimer;
+  QProcess *actionProc = nullptr, *gpuProc = nullptr,
+           *profileProc = nullptr, *maintenanceProc = nullptr;
+  QString maintenanceReport;
+  fs::path runtimeDevice;
+  QString currentProfile, profileOutput, lastError, shownMode;
+  QStringList availableProfiles, queue, confirmed;
+  QTimer timer, slowTimer, shutdownTimer;
+  QMessageBox *exitDialog = nullptr;
   QSettings settings{"OpenSense", "OpenSense"};
   QJsonObject diagnostic;
   unsigned long long previousTotal = 0, previousIdle = 0;
-  bool controlReady = false, manualOpen = false, closeAfter = false;
+  bool manualOpen = false, closing = false, restoringOnExit = false;
   bool manualDirty = false;
 
   // ---- blocos de interface ------------------------------------------------
@@ -426,14 +434,22 @@ class Window : public QMainWindow {
   }
 
   bool busy() const { return actionProc != nullptr; }
-  // Com o perfil do acer-wmi presente e o auxiliar instalado, o perfil é
-  // gravado direto no firmware (com fallback e confirmação); senão, via PPD.
-  bool directProfile() const {
-    return acerProfile().has_value() && !helperPath().isEmpty();
+  bool coolingReady() const {
+    return !pkexecPath().isEmpty() && !coolingHelperPath().isEmpty();
+  }
+  bool powerReady() const {
+    return !pkexecPath().isEmpty() && !powerHelperPath().isEmpty();
+  }
+  bool firmwareOffers(const QString &mode) const {
+    auto profile = acerProfile();
+    if (!profile || !isAcer()) return false;
+    for (const auto &choice : profileCandidates(mode.toStdString()))
+      if (offers(profile->choices, choice)) return true;
+    return false;
   }
   void asyncRead(QString program, QStringList args, QProcess *&slot,
                  std::function<void(int, QString)> callback) {
-    if (slot)
+    if (closing || slot)
       return;
     auto p = new QProcess(this);
     slot = p;
@@ -475,7 +491,12 @@ class Window : public QMainWindow {
            : mode == "performance" ? "performance"
                                    : "balanced";
   }
+  static QString cpuOperation(const QString &mode) {
+    return mode == "eco" ? "governor-powersave" :
+           mode == "auto" ? "governor-balanced" : "governor-performance";
+  }
   QString actualMode(const FanBackend &fb, const FanState &st) const {
+    if (fb.available() && (st.divergent || !st.known)) return "uncertain";
     if (fb.available() && st.known && !st.automatic)
       return "manual";
     if (auto ap = acerProfile()) {
@@ -487,55 +508,46 @@ class Window : public QMainWindow {
       return "eco";
     if (currentProfile == "performance")
       return "performance";
-    if (currentProfile == "balanced" || (st.known && st.automatic))
-      return "auto";
-    return {};
+    if (currentProfile == "balanced") return "auto";
+    if (currentProfile.isEmpty()) {
+      for (const std::string mode : {"auto", "eco", "performance"}) {
+        auto settings = cpuPowerSettings(mode);
+        if (!settings.empty() && std::all_of(settings.begin(), settings.end(), [](const auto &target) {
+              return value(target.first) == target.second;
+            })) return qs(mode);
+      }
+    }
+    return st.known && st.automatic ? "auto" : QString();
   }
   QString modeName(const QString &mode) const {
     return mode == "eco"           ? "Eco"
            : mode == "performance" ? "Desempenho"
            : mode == "manual"      ? "Manual"
            : mode == "auto"        ? "Automático"
-                                   : "Não identificado";
+                                   : mode == "uncertain" ? "Canais divergentes / sem confirmação" : "Não identificado";
   }
   void showMode(const QString &mode) {
     for (auto it = modeButtons.begin(); it != modeButtons.end(); ++it)
       it.value()->setChecked(it.key() == mode);
     manualPanel->setVisible(mode == "manual");
     static const QMap<QString, QString> description = {
-        {"eco", "Para tarefas leves: menos ruído, consumo e calor, com "
-                "desempenho reduzido. Aplica o perfil de economia de energia."},
-        {"auto", "O notebook decide a rotação das ventoinhas. Aplica o perfil "
-                 "equilibrado."},
-        {"performance", "Para jogos e tarefas pesadas: mais potência e "
-                        "ventilação, com mais ruído e consumo. Aplica o perfil "
-                        "de desempenho."},
-        {"manual", "Você define a velocidade das ventoinhas, de 25% a 100%. "
-                   "Nesse modo o firmware pode deixar de ajustar a rotação "
-                   "pela temperatura; acompanhe-a."}};
-    modeText->setText(description.value(
-        mode, "Os perfis de energia não estão disponíveis neste sistema."));
-    if (mode == "manual" || mode.isEmpty())
-      modeNote->setText("");
-    else if (directProfile())
-      modeNote->setText(
-          QString("Ajusta potência e ventilação em conjunto. "
-                  "Controle direto na sua sessão, sem repetir a senha.") +
-          (mode == "performance"
-               ? " Usa o perfil de desempenho mais alto aceito pelo notebook."
-               : ""));
+        {"uncertain", "Confira os canais abaixo. Use Retornar ao Automático para recuperar o controle pelo firmware."},
+        {"eco", "Perfil de baixo consumo. A NVIDIA pode suspender quando ociosa."},
+        {"auto", "Perfil equilibrado. O firmware regula as ventoinhas e a NVIDIA pode suspender quando ociosa."},
+        {"performance", "Perfil de desempenho. A NVIDIA fica disponível mesmo quando ociosa."},
+        {"manual", "Define a velocidade das ventoinhas de 25% a 100% e mantém o perfil de energia. Acompanhe a temperatura."}};
+    modeText->setText(description.value(mode, "Selecione um modo para ajustar a energia e a ventilação."));
+    const bool gpuAvailable = !runtimeDevice.empty() && powerReady();
+    if (mode == "manual" || mode.isEmpty() || mode == "uncertain")
+      modeNote->clear();
+    else if (!gpuAvailable)
+      modeNote->setText("Controle de energia da NVIDIA indisponível neste ambiente.");
     else
-      modeNote->setText(
-          platformProfile().present
-              ? "O perfil também é enviado ao firmware (platform_profile), que "
-                "ajusta potência e ventilação por conta própria."
-              : "Este notebook não expõe perfil de plataforma: o perfil só "
-                "ajusta a política de energia da CPU, e a rotação continua a "
-                "cargo do firmware.");
+      modeNote->setText(mode == "performance" ? QString()
+          : QString("Em uso ou ligada a um monitor, a NVIDIA pode continuar ativa."));
   }
   void chooseMode(const QString &mode) {
-    if (busy())
-      return;
+    if (busy() || closing) return;
     if (mode == "manual") {
       manualOpen = true;
       shownMode = "manual";
@@ -547,9 +559,16 @@ class Window : public QMainWindow {
     QStringList ops;
     auto fb = fanBackend();
     auto st = fanState(fb);
-    if (fb.available() && st.known && !st.automatic)
+    if (coolingReady() && fb.available() && (!st.known || !st.automatic || st.divergent))
       ops << "fan-auto";
-    ops << (directProfile() ? "profile-" + mode : "profile:" + profileFor(mode));
+    if (availableProfiles.contains(profileFor(mode)))
+      ops << "profile:" + profileFor(mode);
+    if (coolingReady() && firmwareOffers(mode))
+      ops << "profile-" + mode;
+    if (availableProfiles.isEmpty() && coolingReady() && !cpuPowerSettings(mode.toStdString()).empty())
+      ops << cpuOperation(mode);
+    if (powerReady() && !runtimeDevice.empty())
+      ops << (mode == "performance" ? "gpu-runtime-on" : "gpu-runtime-auto");
     perform(ops);
   }
   void applyManualSpeed() {
@@ -567,29 +586,25 @@ class Window : public QMainWindow {
     perform(QStringList{QString("fan-manual:%1").arg(percent)});
   }
 
-  void graphicsText() {
-    auto boot = qs(read("/proc/sys/kernel/random/boot_id"));
-    bool pending = settings.value("pendingBoot").toString() == boot &&
-                   !settings.value("pendingMode").toString().isEmpty();
-    QString mode = configuredMode == "hybrid"       ? "Desempenho (híbrido)"
-                   : configuredMode == "integrated" ? "Economia (integrado)"
-                   : configuredMode.isEmpty()       ? "não identificado"
-                                                    : configuredMode;
-    setPill(graphicsPill, mode,
-            configuredMode.isEmpty() ? "off" : (pending ? "warn" : "ok"));
-    graphicsState->setText(
-        pending ? "Reinicie o notebook para concluir a mudança."
-                : "Esta informação descreve a configuração do EnvyControl, não "
-                  "comprova qual GPU está renderizando cada aplicativo.");
+  void graphicsText(const fs::path &device, const std::string &policy) {
+    if (device.empty()) {
+      setPill(graphicsPill, "Indisponível", "off");
+      graphicsState->setText("É necessária uma NVIDIA secundária com driver ativo em um Acer com gráficos híbridos.");
+      return;
+    }
+    const auto status = value(device / "power/runtime_status");
+    const auto state = value(device / "power_state");
+    setPill(graphicsPill, policy == "auto" ? "Suspensão automática" :
+                         policy == "on" ? "Sempre disponível" : "Política desconhecida",
+            policy == "auto" || policy == "on" ? "ok" : "off");
+    graphicsState->setText(status == "suspended"
+        ? (state == "D3cold" ? "NVIDIA suspensa · PCI D3cold" : "NVIDIA suspensa")
+        : status == "active" ? "NVIDIA ativa"
+        : status == "suspending" || status == "resuming" ? "NVIDIA em transição"
+        : "Estado da NVIDIA indisponível");
   }
   void refreshServices() {
-    if (busy())
-      return;
-    asyncRead("/usr/bin/envycontrol", {"--query"}, envyProc,
-              [this](int code, QString out) {
-                configuredMode = code == 0 ? out : QString();
-                graphicsText();
-              });
+    if (busy() || closing) return;
     asyncRead(
         "powerprofilesctl", {"list"}, profileProc,
         [this](int code, QString out) {
@@ -620,27 +635,30 @@ class Window : public QMainWindow {
         });
   }
   void updateControls() {
-    controlReady = !helperPath().isEmpty() &&
-                   !pkexecPath().isEmpty() &&
-                   !busy();
-    setPill(pillHelper, helperPath().isEmpty() ? "Auxiliar ausente"
-                                               : "Auxiliar instalado",
-            helperPath().isEmpty() ? "warn" : "ok");
-    bool envy = trusted("/usr/bin/envycontrol");
-    hybrid->setEnabled(controlReady && envy);
-    integrated->setEnabled(controlReady && envy);
+    const bool idle = !busy() && !closing;
+    const bool hasPower = powerReady();
+    setPill(pillHelper, hasPower ? "Auxiliar instalado" : "Auxiliar ausente",
+            hasPower ? "ok" : "warn");
+    const bool gpuReady = idle && hasPower && !runtimeDevice.empty();
+    gpuPerformance->setEnabled(gpuReady);
+    gpuEconomy->setEnabled(gpuReady);
     auto c = protection();
-    protect->setEnabled(controlReady && !c.path.empty());
-    unprotect->setEnabled(controlReady && !c.path.empty());
+    protect->setEnabled(idle && hasPower && !c.path.empty());
+    unprotect->setEnabled(idle && hasPower && !c.path.empty());
     auto fb = fanBackend();
+    const bool coolingReady = idle && this->coolingReady();
+    auto st = fanState(fb);
+    const bool needsAuto = fb.available() && (!st.known || !st.automatic || st.divergent);
     for (auto it = modeButtons.begin(); it != modeButtons.end(); ++it) {
-      bool profileMode = it.key() != "manual";
-      it.value()->setEnabled(
-          !busy() &&
-          (!profileMode || (directProfile() && controlReady && !coolingHelperPath().isEmpty()) ||
-           availableProfiles.contains(profileFor(it.key()))));
+      const auto &mode = it.key();
+      const bool available = mode == "manual" ? coolingReady && fb.available()
+          : (!needsAuto || coolingReady) &&
+            (availableProfiles.contains(profileFor(mode)) ||
+             (coolingReady && (firmwareOffers(mode) ||
+              (availableProfiles.isEmpty() && !cpuPowerSettings(mode.toStdString()).empty()))));
+      it.value()->setEnabled(idle && available);
     }
-    bool coolingReady = controlReady && !coolingHelperPath().isEmpty();
+    recoverAuto->setEnabled(coolingReady && fb.available());
     bool manualReady = coolingReady && fb.available();
     slider->setEnabled(manualReady);
     applyManual->setEnabled(manualReady);
@@ -657,7 +675,9 @@ class Window : public QMainWindow {
       slider->setValue(st.percent);
     }
     showMode(shownMode);
+    if (auto label = findChild<QLabel *>("fanChannels")) label->setText(qs(fanChannelSummary(st)));
     modeCard->setText(modeName(actual));
+    modeCard->setToolTip(qs(fanChannelSummary(st)));
     fanArt->setState(actual, "Modo atual · " + modeName(actual),
       "Movimento ilustrativo. Confira a rotação real nos indicadores de RPM abaixo.");
     manualValue->setText(QString::number(slider->value()) + "%");
@@ -691,124 +711,120 @@ class Window : public QMainWindow {
   }
   void perform(const QString &operation) { perform(QStringList{operation}); }
   void perform(const QStringList &operations) {
-    if (busy() || operations.isEmpty())
-      return;
-    for (auto op : operations)
-      if (op.startsWith("gpu-")) {
-        QString message =
-            op == "gpu-integrated"
-                ? "O modo Economia desativa a NVIDIA após reiniciar. Monitores "
-                  "ligados diretamente a ela podem deixar de funcionar."
-                : "O modo Desempenho habilita o uso híbrido. Jogos e "
-                  "aplicativos precisam solicitar a NVIDIA para utilizá-la.";
-        message += "\n\nO EnvyControl pode modificar configurações gráficas "
-                   "existentes. Será necessário reiniciar; o OpenSense não "
-                   "reiniciará automaticamente.\n\nAplicar a configuração?";
-        if (QMessageBox::question(this, "Alterar modo gráfico", message) !=
-            QMessageBox::Yes)
-          return;
-      }
+    if (busy() || closing || operations.isEmpty()) return;
     queue = operations;
+    confirmed.clear();
     runNext();
   }
   void runNext() {
-    QString operation = queue.takeFirst();
-    bool isGpu = operation.startsWith("gpu-");
-    QString program;
-    QStringList args;
-    if (operation.startsWith("profile:")) {
-      program = "powerprofilesctl";
-      args = {"set", operation.mid(8)};
-    } else {
-      program = pkexecPath();
-      if (program.isEmpty()) {
-        notice->setText("O pkexec (Polkit) não foi encontrado em um local "
-                        "confiável. Instale o pacote polkit.");
-        queue.clear();
-        return;
-      }
-      const bool cooling = operation.startsWith("fan-") || operation.startsWith("profile-");
-      args = {cooling ? coolingHelperPath() : helperPath(), operation};
-      if (args[0].isEmpty()) {
-        notice->setText(
-            "Instale o auxiliar de controle para usar esta função.");
-        queue.clear();
-        return;
-      }
-    }
-    auto p = new QProcess(this);
-    actionProc = p;
-    updateControls();
-    notice->setText(
-        "Aplicando alteração… Conclua a autenticação, se solicitada.");
-    auto done = std::make_shared<bool>(false);
-    auto finish = [this, p, operation, isGpu, done](int code) {
-      if (*done)
-        return;
-      *done = true;
-      auto out = QString::fromUtf8(p->readAllStandardOutput());
-      auto error = QString::fromUtf8(p->readAllStandardError());
-      actionProc = nullptr;
-      p->deleteLater();
-      if (code == 0) {
-        if (operation.startsWith("fan-")) manualDirty = false;
-        lastError.clear();
-        if (isGpu) {
-          settings.setValue("pendingBoot",
-                            qs(read("/proc/sys/kernel/random/boot_id")));
-          settings.setValue("pendingMode", operation.mid(4));
-          notice->setText("Configuração salva. Reinicie quando estiver pronto "
-                          "para concluir a troca de GPU.");
-        } else if (operation.startsWith("battery"))
-          notice->setText(
-              "Proteção confirmada pelo driver. Confira o limite na aba "
-              "Bateria.");
-        else if (operation.startsWith("fan-"))
-          notice->setText("Ventoinha: alteração confirmada. Acompanhe as RPM e "
-                          "a temperatura.");
-        else
-          notice->setText("Perfil de energia aplicado.");
-        if (!queue.isEmpty()) {
-          runNext();
-          return;
-        }
-        if (closeAfter) {
-          closeAfter = false;
-          close();
-          return;
-        }
+    while (!queue.isEmpty()) {
+      const auto operation = queue.takeFirst();
+      QString program;
+      QStringList args;
+      if (operation.startsWith("profile:")) {
+        program = "powerprofilesctl";
+        args = {"set", operation.mid(8)};
       } else {
-        queue.clear();
-        closeAfter = false;
-        lastError = (error + "\n" + out).trimmed().right(12000);
-        notice->setText("Não foi possível confirmar a alteração. Veja os "
-                        "detalhes em Ajuda.");
-        QMessageBox failure(
-            QMessageBox::Warning, "Alteração não confirmada",
-            lastError.isEmpty()
-                ? "Autenticação cancelada ou programa indisponível."
-                : lastError,
-            QMessageBox::Ok, this);
-        failure.setTextFormat(Qt::PlainText); // saída externa nunca vira HTML
-        failure.exec();
+        if (operation.startsWith("profile-")) {
+          auto target = acerProfile();
+          if (target && modeFromProfile(value(target->profile)) == operation.mid(8).toStdString())
+            continue;
+        }
+        program = pkexecPath();
+        const auto helper = livePowerOperation(operation.toStdString()) ? powerHelperPath() : coolingHelperPath();
+        if (program.isEmpty() || helper.isEmpty()) {
+          finishAction(2, "Instale os auxiliares de controle e o Polkit.");
+          return;
+        }
+        args = {"--disable-internal-agent", helper, operation};
       }
-      refresh();
-      refreshServices();
-    };
-    connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [finish](int code, QProcess::ExitStatus status) {
-              finish(status == QProcess::NormalExit ? code : -1);
-            });
-    connect(p, &QProcess::errorOccurred, this,
-            [finish](QProcess::ProcessError e) {
-              if (e == QProcess::FailedToStart)
-                finish(-1);
-            });
-    p->start(program, args);
+      auto p = new QProcess(this);
+      actionProc = p;
+      updateControls();
+      notice->setText(closing ? "Restaurando o controle automático das ventoinhas…"
+                              : "Aplicando alteração…");
+      if (gpuProc) gpuProc->kill();
+      auto finish = [this, p, operation](int code) {
+        actionProc = nullptr;
+        const auto out = QString::fromUtf8(p->readAllStandardOutput()).trimmed();
+        const auto error = QString::fromUtf8(p->readAllStandardError()).trimmed();
+        p->deleteLater();
+        if (code != 0) {
+          if (!closing && operation.startsWith("profile:") && !queue.isEmpty() &&
+              queue.first().startsWith("profile-")) {
+            const auto mode = queue.first().mid(8);
+            if (!cpuPowerSettings(mode.toStdString()).empty()) queue.insert(1, cpuOperation(mode));
+            runNext();
+            return;
+          }
+          finishAction(code, (error + "\n" + out).trimmed());
+          return;
+        }
+        if (operation.startsWith("fan-")) manualDirty = false;
+        confirmed << (operation.startsWith("profile:") ? QString("Perfil de energia aplicado.")
+                     : out.isEmpty() ? QString("Alteração aplicada.") : out);
+        if (closing) finishAction(0);
+        else runNext();
+      };
+      connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+              [finish](int code, QProcess::ExitStatus status) {
+                finish(status == QProcess::NormalExit ? code : -1);
+              });
+      connect(p, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finish(-1);
+      });
+      QTimer::singleShot(10000, this, [this, process = QPointer<QProcess>(p)] {
+        if (!closing && process && actionProc == process)
+          notice->setText("A alteração ainda está em andamento. Você pode fechar o OpenSense.");
+      });
+      p->start(program, args);
+      return;
+    }
+    finishAction(0);
+  }
+  void finishAction(int code, const QString &error = {}) {
+    queue.clear();
+    if (closing && (!restoringOnExit || code == 0)) {
+      QTimer::singleShot(0, this, &QWidget::close);
+      return;
+    }
+    if (restoringOnExit) {
+      shutdownTimer.stop();
+      restoringOnExit = closing = false;
+      timer.start();
+      slowTimer.start();
+      auto box = new QMessageBox(QMessageBox::Warning, "Ventoinhas",
+          "O retorno ao Automático não foi confirmado. Você pode sair ou continuar no OpenSense.",
+          QMessageBox::Cancel, this);
+      box->setDetailedText(error);
+      auto leave = box->addButton("Sair", QMessageBox::AcceptRole);
+      box->setAttribute(Qt::WA_DeleteOnClose);
+      connect(box, &QMessageBox::finished, this, [this, box, leave] {
+        if (box->clickedButton() == leave) beginShutdown();
+      });
+      box->open();
+    }
+    if (code == 0) {
+      lastError.clear();
+      notice->setText(confirmed.isEmpty() ? QString("O modo selecionado já está aplicado.")
+                                         : confirmed.join(" "));
+    } else {
+      lastError = error.isEmpty() ? QString("Confira o Polkit e a disponibilidade do programa.") : error.right(12000);
+      auto reason = lastError.section('\n', 0, 0).left(240);
+      notice->setText(confirmed.join(" ") + (confirmed.isEmpty() ? "" : " ") +
+                      "Alteração não confirmada. " + reason + " Veja Ajuda.");
+    }
+    refresh();
+    refreshServices();
   }
 
   void refresh() {
-    auto all = sensors();
+    if (closing) return;
+    runtimeDevice = runtimeGpu();
+    const auto gpuPolicy = runtimeDevice.empty() ? std::string() : value(runtimeDevice / "power/control");
+    graphicsText(runtimeDevice, gpuPolicy);
+    const bool mayPollGpu = !busy() && (runtimeDevice.empty() || gpuPolicy == "on");
+    auto all = sensors("/sys", mayPollGpu);
     QString sensorText;
     std::vector<std::optional<double>> fanValues;
     for (auto &s : all) {
@@ -969,23 +985,24 @@ class Window : public QMainWindow {
         QString("OpenSense ") + kVersion + "\nModelo: " +
         qs(read("/sys/class/dmi/id/product_name")) +
         "\nKernel: " + qs(read("/proc/sys/kernel/osrelease")) + "\nAuxiliar: " +
-        (helperPath().isEmpty() ? "não instalado" : helperPath()) +
-        "\nEnvyControl: " + configuredMode +
+        (powerHelperPath().isEmpty() ? "não instalado" : powerHelperPath()) +
+        "\nNVIDIA: " + graphicsPill->text() + " · " + graphicsState->text() +
         "\nControle de ventoinhas: " + fanReport + "\nPerfil de plataforma: " +
         (profile.present ? qs(profile.driver) + " (" + qs(profile.choices) + ")"
                          : QString("ausente")) +
         "\n\n" + batteryDump + "\n" + limit + "\n\n" + sensorText +
         "\nPerfis de energia:\n" + profileOutput + "\nÚltimo erro:\n" +
-        lastError;
+        lastError + "\n\nDiagnóstico do ambiente:\n" + maintenanceReport;
     details->setPlainText(diagnostics);
     diagnostic = {{"version", kVersion}, {"report", diagnostics}};
-    if (queryGpu->isChecked())
+    if (queryGpu->isChecked() && mayPollGpu)
       asyncRead(
           "nvidia-smi",
           {"--query-gpu=temperature.gpu,utilization.gpu",
            "--format=csv,noheader,nounits"},
           gpuProc, [this](int code, QString out) {
-            if (!queryGpu->isChecked())
+            if (busy() || !queryGpu->isChecked() ||
+                (!runtimeDevice.empty() && value(runtimeDevice / "power/control") != "on"))
               return;
             auto fields = out.section('\n', 0, 0).split(',');
             gpu->setText(
@@ -998,7 +1015,46 @@ class Window : public QMainWindow {
                     : "Sem leitura");
           });
     else
-      gpu->setText("Consulta pausada");
+      gpu->setText(mayPollGpu ? "Consulta pausada" : "Consulta pausada · gestão de energia");
+  }
+
+  void releaseProcess(QProcess *&slot, bool cancel) {
+    auto process = std::exchange(slot, nullptr);
+    if (!process) return;
+    disconnect(process, nullptr, this, nullptr);
+    if (process->state() == QProcess::NotRunning) {
+      process->deleteLater();
+      return;
+    }
+    // QProcess aguarda o filho em seu destrutor. Uma escrita privilegiada
+    // pode continuar por conta própria se o driver demorar a responder.
+    process->setParent(nullptr);
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            process, &QObject::deleteLater);
+    connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
+      if (error == QProcess::FailedToStart) process->deleteLater();
+    });
+    if (cancel) process->kill();
+  }
+  void beginShutdown(bool restore = false) {
+    closing = true;
+    restoringOnExit = restore;
+    queue.clear();
+    timer.stop();
+    slowTimer.stop();
+    releaseProcess(gpuProc, true);
+    releaseProcess(profileProc, true);
+    releaseProcess(maintenanceProc, true);
+    if (restore) {
+      confirmed.clear();
+      queue << "fan-auto";
+      runNext();
+    } else if (busy()) {
+      notice->setText("Encerrando o OpenSense…");
+    }
+    if (!closing) return;
+    if (busy()) shutdownTimer.start(3000);
+    else QTimer::singleShot(0, this, &QWidget::close);
   }
 
 public:
@@ -1115,8 +1171,7 @@ public:
     panel("Temperatura do processador · últimas 90 leituras", v, inner);
     inner->addWidget(graph);
     inner->addWidget(queryGpu);
-    text("Consultar a NVIDIA pode acordar a placa e consumir mais energia. "
-         "Deixe pausado quando não precisar.",
+    text("As consultas da NVIDIA ficam pausadas enquanto a suspensão automática está habilitada.",
          inner, "muted");
     connect(queryGpu, &QCheckBox::toggled, this, [this] { refresh(); });
     v->addStretch();
@@ -1200,6 +1255,13 @@ public:
     tempWarn->hide();
     inner->addWidget(tempWarn);
 
+    auto recoveryRow = new QHBoxLayout;
+    inner->addLayout(recoveryRow);
+    recoverAuto = button("Retornar ao Automático", recoveryRow, [this] { perform("fan-auto"); });
+    recoverAuto->setToolTip("Tenta devolver todos os canais ao firmware, mesmo com estado divergente.");
+    recoveryRow->addStretch();
+    auto channelInfo = text("", inner, "muted");
+    channelInfo->setObjectName("fanChannels");
     panel("Em tempo real", v, inner);
     row = new QHBoxLayout;
     row->addWidget(gaugeCpu, 1);
@@ -1230,35 +1292,17 @@ public:
     v->addStretch();
 
     // ---- Modo gráfico
-    v = page("Modo gráfico", "Escolha como o notebook usa as placas de vídeo.",
-             Glyph::Gpu);
-    panel("Configuração atual", v, inner, &graphicsPill);
-    graphicsState = text("Verificando configuração…", inner, "muted");
-    panel("Desempenho", v, inner);
-    text("Modo híbrido: mantém a placa integrada e permite usar a NVIDIA em "
-         "jogos e aplicativos compatíveis.",
+    v = page("Modo gráfico", "Gerencie a energia da NVIDIA em tempo real.", Glyph::Gpu);
+    panel("Estado atual", v, inner, &graphicsPill);
+    graphicsState = text("Verificando a NVIDIA…", inner, "muted");
+    panel("Política de energia", v, inner);
+    text("Em Economia, a NVIDIA pode suspender quando ociosa. Aplicativos e monitores que usam a placa podem mantê-la ativa.",
          inner);
     row = new QHBoxLayout;
     inner->addLayout(row);
-    hybrid = button("Usar Desempenho", row, [this] { perform("gpu-hybrid"); },
-                    true);
+    gpuEconomy = button("Permitir suspensão", row, [this] { perform("gpu-runtime-auto"); }, true);
+    gpuPerformance = button("Manter disponível", row, [this] { perform("gpu-runtime-on"); });
     row->addStretch();
-    panel("Economia", v, inner);
-    text("Usa somente a placa integrada. A NVIDIA fica desativada após "
-         "reiniciar para reduzir o consumo.",
-         inner);
-    row = new QHBoxLayout;
-    inner->addLayout(row);
-    integrated =
-        button("Usar Economia", row, [this] { perform("gpu-integrated"); });
-    row->addStretch();
-    text("As mudanças exigem reinício. No modo Economia, monitores conectados "
-         "a saídas ligadas à NVIDIA podem ficar indisponíveis.",
-         v, "muted");
-    text("Botões desativados? Instale o EnvyControl e o auxiliar do OpenSense "
-         "conforme o guia. O projeto original do EnvyControl está arquivado; a "
-         "compatibilidade deve ser verificada no seu sistema.",
-         v, "muted");
     v->addStretch();
 
     // ---- Bateria
@@ -1295,34 +1339,32 @@ public:
     v = page("Ajuda", "Compatibilidade, diagnóstico e como habilitar recursos.",
              Glyph::Help);
     panel("Alguma função não apareceu?", v, inner);
-    text("O OpenSense só habilita controles disponíveis no sistema. Para "
-         "alterar GPU, carga ou ventoinhas, é necessário instalar o auxiliar e "
-         "ter Polkit na sessão. O auxiliar de resfriamento dispensa senha na sessão local ativa. Bateria e ventoinhas "
-         "também exigem um driver compatível.",
+    text("Após instalar os auxiliares, os controles de ventoinhas, NVIDIA e "
+         "proteção da bateria funcionam sem senha na sessão local ativa, quando o driver é compatível.",
          inner);
-    panel("Habilitar as ventoinhas no Nitro V ANV15-51 (experimental)", v,
+    panel("Driver opcional · Nitro V ANV15-51", v,
           inner);
-    text("O instalador inclui suporte DKMS específico para Acer Nitro ANV15-51 "
-         "com kernel 7.3.x. Outros modelos usam o suporte já disponível no sistema. "
-         "Consulte a documentação do driver antes de instalar.", inner);
+    text("A instalação padrão atualiza somente o aplicativo e preserva o driver. "
+         "O módulo DKMS incluído é específico para Nitro ANV15-51 e kernel 7.3.x. "
+         "Se as ventoinhas já funcionam, não é necessário reinstalá-lo. Uma manutenção "
+         "separada apresenta o plano e exige seu ID antes de aplicar.", inner);
     auto recipe = new QPlainTextEdit(
-        "# Na pasta do projeto, instalar somente o driver do ANV15-51:\n"
-        "bash install.sh --driver-only\n"
+        "# Na pasta do projeto, atualizar somente o aplicativo:\n"
+        "bash install.sh\n"
         "\n"
-        "# Depois de reiniciar, verificar o driver e os sensores:\n"
+        "# Consultas sem alteração de hardware ou boot:\n"
         "bash drivers/status.sh\n"
+        "bash install.sh --doctor\n"
         "\n"
-        "# Voltar ao driver original:\n"
-        "sudo bash drivers/remove-driver.sh");
+        "# Somente se precisar manter o driver: gerar plano, sem instalar:\n"
+        "sudo bash drivers/install-driver.sh --plan\n"
+        "# Aplicação e recuperação: consulte drivers/README.md");
     recipe->setReadOnly(true);
     recipe->setObjectName("code");
     recipe->setMinimumHeight(150);
     recipe->setMaximumHeight(170);
     recipe->setAccessibleName("Comandos para habilitar as ventoinhas");
     inner->addWidget(recipe);
-    text("Consulte drivers/README.md antes de instalar. Após reiniciar, "
-         "use \"Verificar novamente\" abaixo.",
-         inner, "muted");
     panel("Diagnóstico", v, inner);
     details->setReadOnly(true);
     details->setObjectName("code");
@@ -1343,6 +1385,13 @@ public:
         QMessageBox::warning(this, "Não foi possível salvar", f.errorString());
       else
         notice->setText("Diagnóstico salvo.");
+    });
+    button("Verificar ambiente", row, [this] {
+      if (!trusted(OPENSENSE_MAINTENANCE_PATH)) {
+        notice->setText("Reinstale o aplicativo para disponibilizar o diagnóstico de manutenção."); return;
+      }
+      asyncRead("/usr/bin/python3", {"-I", OPENSENSE_MAINTENANCE_PATH, "doctor"}, maintenanceProc,
+        [this](int code, QString out) { maintenanceReport = code == 0 ? out : "Diagnóstico não concluído: " + out; refresh(); });
     });
     button("Verificar novamente", row, [this] {
       refresh();
@@ -1410,6 +1459,11 @@ public:
         }
       });
     }
+    shutdownTimer.setSingleShot(true);
+    connect(&shutdownTimer, &QTimer::timeout, this, [this] {
+      releaseProcess(actionProc, false);
+      close();
+    });
     connect(&timer, &QTimer::timeout, this, [this] { refresh(); });
     timer.start(5000);
     connect(&slowTimer, &QTimer::timeout, this, [this] { refreshServices(); });
@@ -1419,44 +1473,55 @@ public:
   }
   void setPage(int index) { nav->setCurrentRow(index); }
   void openManual() { chooseMode("manual"); }
-  void closeEvent(QCloseEvent *e) override {
-    if (busy()) {
-      e->ignore();
-      notice->setText("Aguarde a alteração terminar ou cancele a autenticação "
-                      "antes de sair.");
+  ~Window() override {
+    releaseProcess(gpuProc, true);
+    releaseProcess(profileProc, true);
+    releaseProcess(maintenanceProc, true);
+    releaseProcess(actionProc, false);
+  }
+  void closeEvent(QCloseEvent *event) override {
+    if (closing) {
+      if (busy()) {
+        event->ignore();
+        return;
+      }
+      shutdownTimer.stop();
+      event->accept();
+      QTimer::singleShot(0, qApp, &QCoreApplication::quit);
       return;
     }
-    auto fb = fanBackend();
-    auto st = fanState(fb);
-    if (!closeAfter && controlReady && fb.available() && st.known &&
-        !st.automatic) {
-      QMessageBox box(this);
-      box.setWindowTitle("Ventoinha em modo manual");
-      box.setText("As ventoinhas continuam em velocidade manual depois que o "
-                  "OpenSense fecha.");
-      box.setInformativeText("Voltar ao modo Automático antes de sair?");
-      auto restore =
-          box.addButton("Voltar ao Automático e sair", QMessageBox::AcceptRole);
-      auto leave = box.addButton("Sair sem alterar", QMessageBox::DestructiveRole);
-      box.addButton("Cancelar", QMessageBox::RejectRole);
-      box.exec();
-      if (box.clickedButton() == restore) {
-        closeAfter = true;
-        e->ignore();
-        perform(QStringList{"fan-auto"});
-        return;
-      }
-      if (box.clickedButton() != leave) {
-        e->ignore();
-        return;
-      }
+    if (busy()) {
+      event->ignore();
+      beginShutdown();
+      return;
     }
-    for (auto p : {gpuProc, envyProc, profileProc})
-      if (p) {
-        p->kill();
-        p->waitForFinished(1000);
+    auto st = fanState(fanBackend());
+    if (coolingReady() && st.known && !st.automatic) {
+      event->ignore();
+      if (exitDialog) {
+        exitDialog->raise();
+        return;
       }
-    e->accept();
+      showNormal();
+      auto box = new QMessageBox(QMessageBox::Question, "Estado das ventoinhas",
+          "As ventoinhas estão em modo manual. Voltar ao controle automático antes de sair?",
+          QMessageBox::Cancel, this);
+      box->setDetailedText(qs(fanChannelSummary(st)));
+      auto restore = box->addButton("Voltar ao Automático e sair", QMessageBox::AcceptRole);
+      auto leave = box->addButton("Sair sem alterar", QMessageBox::DestructiveRole);
+      box->setAttribute(Qt::WA_DeleteOnClose);
+      exitDialog = box;
+      connect(box, &QMessageBox::finished, this, [this, box, restore, leave] {
+        exitDialog = nullptr;
+        if (box->clickedButton() == restore) beginShutdown(true);
+        else if (box->clickedButton() == leave) beginShutdown();
+      });
+      box->open();
+      return;
+    }
+    beginShutdown();
+    event->accept();
+    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
   }
 };
 

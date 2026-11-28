@@ -1,34 +1,29 @@
 # Solução de problemas
 
-## cmake não encontrado
+| Sintoma | Ação |
+| --- | --- |
+| `cmake: comando não encontrado` | Instale as dependências do guia; nenhum aplicativo é instalado se o build falhar |
+| `opensense: comando não encontrado` | Confirme sucesso de `bash install.sh` e /usr/local/bin no PATH; o script não deve ser chamado com sudo no início |
+| Manual indisponível, mas RPM existe | RPM não implica PWM; consulte Ajuda e `bash drivers/status.sh`. Preserve um driver já funcional |
+| Canais divergentes / sem confirmação | Leia cada canal e use Retornar ao Automático; não assuma que o primeiro representa ambos |
+| Alteração falhou e menciona recuperação | Leia o estado confirmado, confira RPM/temperatura e siga RECUPERACAO.md |
+| Um controle da interface pede senha | Confira se a sessão é local e ativa e se foi instalada a política Polkit da versão atual. Perfis do power-profiles-daemon seguem a política da distribuição |
+| NVIDIA segue ativa em Eco | Confira o estado em Modo gráfico. Aplicativos e monitores ligados à NVIDIA podem impedir a suspensão |
+| Plano mudou | Outro estado foi detectado; gere e revise um novo plano |
+| Driver já corresponde ao pedido | É um resultado sem manutenção; atualize só o aplicativo |
+| EnvyControl não validado na manutenção legada | Implementação diferente da auditada; nenhuma troca é enviada. Não edite o hash para contornar |
+| Integração de imagens desconhecida | Operação sensível bloqueada; não escolha gerador pela simples presença do executável |
+| Hook ausente / geração não confirmada | Não reinicie com imagem parcial; preserve hooks existentes e siga o guia de recuperação |
+| Pacman ocupado | Aguarde a transação legítima. O OpenSense não remove db.lck |
+| UI duplicada durante animações | Teste a opção Reduzir animações e registre versão/contexto. A regressão de navegação e frames é testada automaticamente |
 
-Instale as dependências de INSTALACAO.md. O comando opensense só fica disponível após a instalação concluir.
-
-## Manual indisponível
-
-Verifique o módulo e os atributos, sem escrever neles:
+Consultas relevantes, sem escrita de hardware ou manutenção de boot:
 
 ```bash
-uname -r
+bash install.sh --doctor
 bash drivers/status.sh
 ```
 
-fan1_input/fan2_input são leituras. O modo Manual precisa de uma interface de controle, como pwm1/pwm2. Não force parâmetros de outro modelo. Inclua a versão do aplicativo, modelo e kernel ao abrir uma issue.
+O relatório pode conter caminhos e configuração local. Remova dados pessoais antes de compartilhar. O botão “Verificar ambiente” acrescenta informações de módulos, PWM, serviços e integração ao diagnóstico exportável. Em uma ESP sem acesso de leitura, um plano detalhado pode exigir sudo somente para consultar as imagens.
 
-## Senha em cada ajuste
-
-Feche a versão antiga, instale com --app-only e reabra. Confira se o opensense-fan-helper e a política Polkit foram instalados. A isenção padrão vale apenas para resfriamento em sessão local ativa; regras locais podem prevalecer. GPU/bateria e perfis do power-profiles-daemon têm políticas próprias.
-
-## Falha do initramfs ou hook ausente
-
-Não reinicie enquanto houver erro. O problema pode estar na configuração do gerador de initramfs da distribuição; reinstalar a interface não o resolve. Preserve a saída completa e verifique qual integração de boot está instalada. Não remova hooks de Btrfs, Limine ou criptografia às cegas. A remoção do driver também regenera initramfs e pode falhar pelo mesmo motivo.
-
-## Sobreposição ou animação incorreta
-
-Ative temporariamente Reduzir animações e registre versão, resolução, escala e tipo de sessão. A versão 0.5.0 removeu efeitos de opacidade da pilha de páginas. As animações da 0.6.0 são locais. Confirme que encerrou o processo antigo na bandeja antes de abrir a versão atual.
-
-## Bateria sem controle de 80%
-
-A leitura de carga não significa suporte ao limite. O driver acer_wmi_battery usado pelo criador é separado do driver de ventoinhas. Não grave em atributos arbitrários. Verifique o diagnóstico da aba Ajuda e a interface disponibilizada pelo seu kernel.
-
-Antes de compartilhar diagnósticos, remova números de série, nome do computador, caminhos pessoais e outros dados que não sejam necessários.
+[Compatibilidade](COMPATIBILIDADE.md) · [Recuperação](RECUPERACAO.md)

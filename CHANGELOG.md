@@ -1,6 +1,35 @@
 # Histórico
 
-## Não lançado — revisão de segurança
+## Em desenvolvimento
+
+- Fechar a janela ou sair pela bandeja encerra o aplicativo mesmo quando uma alteração demora a responder.
+- Eco, Automático e Desempenho combinam ventilação, perfil de energia e política da NVIDIA. Manual mantém a política de energia atual.
+- A aba Modo gráfico mostra o estado da NVIDIA e permite alterar sua política durante a sessão. Eco permite suspensão quando a placa está ociosa.
+- O Polkit autoriza o controle de energia da NVIDIA e a proteção da bateria em sessão local ativa após a instalação administrativa.
+
+## 0.6.6 — beta · 2026-11-02
+
+### Revisão 2 da candidata
+
+- Corrigida a simulação de propriedade dos arquivos nos testes de instalação/reinstalação: arquivos temporários pertencentes ao usuário que executa os testes representam root somente no sistema virtual de testes.
+- A validação real continua exigindo proprietário uid 0 e modos corretos. Nenhum teste foi removido, pulado ou executado via sudo como solução.
+- Acrescentados casos de proprietário não-root recusado na instalação real, ator de testes UID 1000 e reparação de modo incorreto. Manutenção: 47 testes.
+- CI exige execução dos testes como usuário não-root. Sua execução no GitHub continua pendente.
+- Correção restrita ao adaptador de metadados, testes, CI e documentação; driver, GUI e operações de boot preservados.
+
+### Alterações da candidata inicial
+
+- Ventoinhas: snapshot de modo/PWM por canal, recuperação e confirmação após falha, divergências visíveis, botão Retornar ao Automático e tentativa em todos os canais.
+- Instalação padrão somente do aplicativo, estágio/hash/backup/manifesto, migração da versão anterior e reversão de cópias com falha.
+- Driver 0.1.0 preservado; instalar/remover somente por plano explícito; reconhecimento de instalação existente evita manutenção repetida.
+- Integração e montagem identificadas antes de operações sensíveis; sincronização de imagens condicionada à necessidade e autorização; inspeção de conteúdo, publicação, kernel e hash Limine conhecido.
+- GPU: revisão do plano na GUI, adaptador do EnvyControl auditado, configurações e serviço verificados, backups e recuperação com estado parcial explícito.
+- Diagnóstico de ambiente somente de leitura em Ajuda e CLI.
+- Testes simulados de instalação, atualização, recuperação e falhas; regressão dos controles e da interface.
+- Guias de instalação, atualização, compatibilidade, recuperação, auditoria, validação controlada e publicação.
+- Incorporada a revisão de segurança listada abaixo. Não houve alteração do código operacional do driver nem evidência de causalidade do OpenSense no incidente de Kernel Panic relatado.
+
+## Revisão de segurança incorporada à 0.6.6
 
 - Conversões numéricas de valores lidos do sysfs (PWM, RPM, capacidade da bateria) agora são limitadas antes do `int`, evitando comportamento indefinido se um driver devolver um valor absurdo.
 - O aplicativo chama o `pkexec` por caminho absoluto verificado (root, sem escrita de grupo/outros) em vez de usar o primeiro `pkexec` do `PATH`.

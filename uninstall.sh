@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if (( EUID != 0 )); then
-  echo 'Execute: sudo bash uninstall.sh' >&2
-  exit 1
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+if [[ ${1:-} == --apply && $# == 2 ]]; then
+  exec /usr/bin/python3 -I maintenance/opensense_maintenance.py app-remove --plan "$2"
 fi
-rm -f /usr/local/bin/opensense /usr/local/libexec/opensense-helper /usr/local/share/applications/opensense.desktop /usr/local/share/icons/hicolor/scalable/apps/opensense.svg
-rm -f /usr/local/libexec/opensense-fan-helper /usr/share/polkit-1/actions/org.opensense.cooling.policy
-printf '%s\n' 'OpenSense removido. Modos de GPU, limites de carga, drivers e preferências não foram alterados.'
+[[ $# == 0 || ${1:-} == --plan ]] || { echo 'Uso: sudo bash uninstall.sh [--plan|--apply ID]' >&2; exit 2; }
+exec /usr/bin/python3 -I maintenance/opensense_maintenance.py app-remove-plan
